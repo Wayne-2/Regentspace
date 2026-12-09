@@ -62,7 +62,7 @@ const routes: Record<string, (b: any, req: Request) => Promise<unknown>> = {
       redirectUrl: b.redirectUrl || "",
     }),
 
-  monnifyGetBanks: () => monnify("GET", "/api/v1/bank-transfer/banks"),
+  monnifyGetBanks: () => monnify("GET", "/api/v1/banks"),
 
   monnifyInitPayment: (b) =>
     monnify("POST", "/api/v1/merchant/bank-transfer/init-payment", {
