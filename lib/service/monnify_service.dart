@@ -1,13 +1,11 @@
 import 'dart:convert';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'monnify_config.dart';
 
-/// Monnify + Firebase — single place for virtual accounts & disbursements.
-/// Pattern: app → (MonnifyConfig.useDirect ? Monnify REST directly : Firebase Functions proxy) → Firestore.
+/// Monnify — single place for virtual accounts & disbursements.
+/// Pattern: app → (MonnifyConfig.useDirect ? Monnify REST directly : Railway Functions HTTP) → Monnify API.
 ///
-/// IMPORTANT: For prod set MONNIFY_USE_DIRECT=false and deploy functions/monnify/*.js
+/// IMPORTANT: For prod set MONNIFY_USE_DIRECT=false and deploy functions
 /// so secret keys never ship in the APK/IPA. Sandbox may use direct = true for quick testing.
 ///
 /// Railway Migration: When MONNIFY_USE_DIRECT=false, the "else" branch now calls
@@ -16,9 +14,6 @@ import 'monnify_config.dart';
 class MonnifyService {
   MonnifyService._();
   static final MonnifyService instance = MonnifyService._();
-
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final FirebaseAuth _auth = FirebaseAuth.instance;
 
   String? _cachedToken;
   DateTime? _tokenExpiry;
@@ -65,12 +60,9 @@ class MonnifyService {
     String? redirectUrl,
     String? contractCode, // overrides config
   }) async {
-    final user = _auth.currentUser;
-    if (user == null) throw Exception('Not authenticated');
-    final uid = user.uid;
-
-    if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
-      await MonnifyConfig.ensureConfigured();
+    MonnifyConfig.assertConfigured();
+    if (!MonnifyConfig.isConfigured) {
+      throw Exception('Monnify NOT configured — Firestore config/monnify missing or --dart-define MONNIFY_* not set. baseUrl=${MonnifyConfig.baseUrl} apiKey=${MonnifyConfig.apiKey.isEmpty ? "EMPTY" : "SET"} contract=${MonnifyConfig.contractCode.isEmpty ? "EMPTY" : "SET"}');
     }
 
     final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
@@ -139,10 +131,6 @@ class MonnifyService {
     required String customerName,
     String? contractCode, // overrides config
   }) async {
-    final user = _auth.currentUser;
-    if (user == null) throw Exception('Not authenticated');
-    final uid = user.uid;
-
     if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
       await MonnifyConfig.ensureConfigured();
     }
@@ -221,49 +209,23 @@ class MonnifyService {
     List<String> preferredBanks = const [],
     bool incomeSplitConfig = false,
   }) async {
-    final user = _auth.currentUser;
-    if (user == null) throw Exception('Not authenticated');
-    final uid = user.uid;
-
-    // Check if user already has a reserved account — Monnify limits 1 per customer
-    final existingAccounts = await _db.collection('users').doc(uid).collection('monnifyAccounts').limit(1).get();
-    print('[Monnify] existingAccounts check uid=$uid count=${existingAccounts.docs.length}');
-    if (existingAccounts.docs.isNotEmpty) {
-      print('[Monnify] user $uid already has a reserved account — returning existing');
-      return existingAccounts.docs.first.data();
-    }
-
-    // DEBUG FIX: retry config load after auth (cold-start load failed with permission-denied before login)
-    // See log 13:00:27.991 [MonnifyConfig] Firestore load failed: permission-denied
-    // and 13:02:16.812 Auto virtual account failed: Monnify contractCode missing
     if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
       await MonnifyConfig.ensureConfigured();
     }
 
-    // Pull profile from Firestore to auto-fill create-account fields extracted from Google/email
-    // Use Source.server to avoid stale cached data from a previous user session on this device
-    final profileSnap = await _db.collection('users').doc(uid).get(const GetOptions(source: Source.server));
-    final profile = profileSnap.data() ?? {};
-    final rawEmail = (customerEmail ?? profile['email'] ?? user.email ?? '').trim();
-    final email = rawEmail.isNotEmpty ? rawEmail.toLowerCase() : rawEmail;
-    final name = (customerName ?? profile['username'] ?? profile['displayName'] ?? user.displayName ?? email.split('@').first).trim();
-    final resolvedAccountName = (accountName ?? name).trim();
-    print('[Monnify] createReservedAccount uid=$uid email="$email" name="$name" profileEmail="${profile['email']}" authEmail="${user.email}" customerEmail="$customerEmail"');
-    if (email.isEmpty || resolvedAccountName.isEmpty) throw Exception('Missing email/name for reserved account');
-
-    final ref = (accountReference ?? 'REGENT_${uid}_${DateTime.now().millisecondsSinceEpoch}').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
     if (cc.isEmpty) {
-      throw Exception('Monnify contractCode missing — doc config/monnify not found or empty. Create Firestore doc config/monnify {baseUrl: "https://sandbox.monnify.com", apiKey: "...", secretKey: "...", contractCode: "...", useDirect: true} and ensure rules allow read for authenticated user. Also check --dart-define MONNIFY_* fallback.');
+      throw Exception('Monnify contractCode missing — doc config/monnify not found or empty. Ensure --dart-define MONNIFY_* are set or configure via Railway env vars.');
     }
 
+    final ref = (accountReference ?? 'REGENT_${DateTime.now().millisecondsSinceEpoch}').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final payload = {
       'accountReference': ref,
-      'accountName': resolvedAccountName,
+      'accountName': (accountName ?? '').trim(),
       'currencyCode': currencyCode,
       'contractCode': cc,
-      'customerEmail': email,
-      'customerName': name,
+      'customerEmail': (customerEmail ?? '').trim(),
+      'customerName': (customerName ?? '').trim(),
       'getAllAvailableBanks': getAllAvailableBanks,
       if (bvn != null && bvn.isNotEmpty) 'bvn': bvn,
       if (nin != null && nin.isNotEmpty) 'nin': nin,
@@ -278,13 +240,9 @@ class MonnifyService {
       print('[Monnify] POST $uri payload=${jsonEncode(payload)}');
       final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
       print('[Monnify] create $ref → ${res.statusCode} ${res.body}');
-      // Handle duplicate accountReference gracefully — return existing Firestore doc instead of crashing
       if (res.statusCode == 400 && res.body.toLowerCase().contains('accountreference') && res.body.toLowerCase().contains('exist')) {
-        print('[Monnify] duplicate ref $ref — fetching existing from Firestore');
-        final existing = await _db.collection('users').doc(uid).collection('monnifyAccounts').limit(1).get();
-        if (existing.docs.isNotEmpty) return existing.docs.first.data();
-        // Retry once with new timestamped ref
-        final retryRef = 'REGENT_${uid}_${DateTime.now().millisecondsSinceEpoch}_R';
+        print('[Monnify] duplicate ref $ref — retrying with new timestamped ref');
+        final retryRef = 'REGENT_${DateTime.now().millisecondsSinceEpoch}_R';
         final retryPayload = {...payload, 'accountReference': retryRef};
         print('[Monnify] retry with $retryRef payload=${jsonEncode(retryPayload)}');
         final retryRes = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(retryPayload));
@@ -293,14 +251,13 @@ class MonnifyService {
           final retryDecoded = jsonDecode(retryRes.body) as Map<String, dynamic>;
           final retryBody = (retryDecoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? retryDecoded;
           monnifyRes = retryBody;
-          // fall through to normal save below using retryBody
           final accountsRetry = (monnifyRes['accounts'] as List?) ?? [];
           final primaryRetry = accountsRetry.isNotEmpty ? (accountsRetry.first as Map).cast<String, dynamic>() : <String, dynamic>{};
-          final docRetry = {
+          return {
             'accountReference': monnifyRes['accountReference'] ?? retryRef,
-            'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
-            'customerEmail': email,
-            'customerName': name,
+            'accountName': monnifyRes['accountName'] ?? (accountName ?? '').trim(),
+            'customerEmail': (customerEmail ?? '').trim(),
+            'customerName': (accountName ?? '').trim(),
             'currencyCode': currencyCode,
             'contractCode': cc,
             'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
@@ -311,60 +268,46 @@ class MonnifyService {
             'primaryBankCode': primaryRetry['bankCode'] ?? '',
             'primaryBankName': primaryRetry['bankName'] ?? '',
             'bvn': bvn ?? '',
-            'uid': uid,
             'provider': 'monnify',
             'raw': monnifyRes,
-            'createdAt': FieldValue.serverTimestamp(),
-            'updatedAt': FieldValue.serverTimestamp(),
+            'createdAt': DateTime.now().toIso8601String(),
+            'updatedAt': DateTime.now().toIso8601String(),
           };
-          final batchRetry = _db.batch();
-          batchRetry.set(_db.collection('users').doc(uid).collection('monnifyAccounts').doc(docRetry['accountReference'] as String), docRetry, SetOptions(merge: true));
-          batchRetry.set(_db.collection('monnify_reserved_accounts').doc(docRetry['accountReference'] as String), docRetry, SetOptions(merge: true));
-          batchRetry.set(_db.collection('users').doc(uid), {
-            'hasVirtualAccount': true,
-            'primaryVirtualAccount': {
-              'accountNumber': docRetry['primaryAccountNumber'],
-              'bankName': docRetry['primaryBankName'],
-              'bankCode': docRetry['primaryBankCode'],
-              'accountReference': docRetry['accountReference'],
-              'accountName': docRetry['accountName'],
-            },
-            'virtualAccountCount': FieldValue.increment(1),
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-          await batchRetry.commit();
-          return docRetry;
         }
+        throw Exception('Monnify create retry failed ${retryRes.statusCode}: ${retryRes.body}');
       }
-      // Handle "already has account for this customer" — Monnify may create the account
-      // but still return 422. Fetch the existing one instead of failing.
       if (res.statusCode == 422 && res.body.toLowerCase().contains('cannot reserve more than')) {
-        print('[Monnify] customer "$email" already has reserved account — fetching existing');
-        final existing = await _db.collection('monnify_reserved_accounts')
-            .where('customerEmail', isEqualTo: email)
-            .limit(1)
-            .get();
-        if (existing.docs.isNotEmpty) {
-          print('[Monnify] found existing reserved account ${existing.docs.first.id} for $email');
-          return existing.docs.first.data();
-        }
-        // Also check user's subcollection
-        final userExisting = await _db.collection('users').doc(uid).collection('monnifyAccounts').limit(1).get();
-        if (userExisting.docs.isNotEmpty) {
-          print('[Monnify] found existing user account for $uid');
-          return userExisting.docs.first.data();
-        }
-        throw Exception('Monnify: this email ($email) already has a reserved account on another customer. Use a different email or contact Monnify support.');
+        print('[Monnify] customer "${customerEmail ?? ''} already has reserved account — returning existing info from response');
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
+        return {
+          'accountReference': monnifyRes['accountReference'] ?? ref,
+          'accountName': monnifyRes['accountName'] ?? (accountName ?? '').trim(),
+          'customerEmail': (customerEmail ?? '').trim(),
+          'customerName': (accountName ?? '').trim(),
+          'currencyCode': currencyCode,
+          'contractCode': cc,
+          'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
+          'reservationReference': monnifyRes['reservationReference'] ?? '',
+          'status': monnifyRes['status'] ?? 'ACTIVE',
+          'accounts': (monnifyRes['accounts'] as List?) ?? [],
+          'primaryAccountNumber': monnifyRes['primaryAccountNumber'] ?? '',
+          'primaryBankCode': monnifyRes['primaryBankCode'] ?? '',
+          'primaryBankName': monnifyRes['primaryBankName'] ?? '',
+          'bvn': bvn ?? '',
+          'provider': 'monnify',
+          'raw': monnifyRes,
+          'createdAt': DateTime.now().toIso8601String(),
+          'updatedAt': DateTime.now().toIso8601String(),
+        };
       }
       final decoded = jsonDecode(res.body) as Map<String, dynamic>;
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        // Enrich 401 / 400 messages with fix hints
         String hint = '';
-        if (res.statusCode == 401) hint = ' → FIX: sandbox keys only work with https://sandbox.monnify.com, live keys only with https://api.monnify.com. Check Firestore config/monnify baseUrl matches where you copied apiKey/secretKey. Trim spaces.';
+        if (res.statusCode == 401) hint = ' → FIX: sandbox keys only work with https://sandbox.monnify.com, live keys only with https://api.monnify.com. Check baseUrl matches where you copied apiKey/secretKey. Trim spaces.';
         if (res.statusCode == 400 && res.body.toLowerCase().contains('contract')) hint = ' → FIX: contractCode invalid/empty. Copy exactly from Monnify Dashboard → Settings → Contract Code (e.g. 1234567890), no spaces, must belong to same environment as baseUrl.';
         throw Exception('Monnify create failed ${res.statusCode}: ${res.body}$hint | payload=${jsonEncode(payload)}');
       }
-      // Monnify wraps in responseBody
       monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
     } else {
       // --- RAILWAY MIGRATION SECTION START ---
@@ -386,9 +329,9 @@ class MonnifyService {
 
     return {
       'accountReference': monnifyRes['accountReference'] ?? ref,
-      'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
-      'customerEmail': email,
-      'customerName': resolvedAccountName,
+      'accountName': monnifyRes['accountName'] ?? (accountName ?? '').trim(),
+      'customerEmail': (customerEmail ?? '').trim(),
+      'customerName': (accountName ?? '').trim(),
       'currencyCode': currencyCode,
       'contractCode': cc,
       'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
@@ -399,28 +342,27 @@ class MonnifyService {
       'primaryBankCode': primaryAccount['bankCode'] ?? '',
       'primaryBankName': primaryAccount['bankName'] ?? '',
       'bvn': bvn ?? '',
-      'uid': uid,
       'provider': 'monnify',
       'raw': monnifyRes,
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
+      'createdAt': DateTime.now().toIso8601String(),
+      'updatedAt': DateTime.now().toIso8601String(),
     };
   }
 
-  // LIST USER'S RESERVED ACCOUNTS FROM FIRESTORE (fast, offline). Falls back to Monnify if empty and uid known.
-  Stream<QuerySnapshot<Map<String, dynamic>>> watchUserAccounts(String uid) =>
-      _db.collection('users').doc(uid).collection('monnifyAccounts').orderBy('createdAt', descending: true).snapshots();
+  // LIST USER'S RESERVED ACCOUNTS — app must manage its own cache / persistence.
+  // Firestore-backed implementation removed — see MonnifyService migration guide.
+  Stream<dynamic> watchUserAccounts(String uid) =>
+      throw UnimplementedError('watchUserAccounts: app must manage its own account cache. '
+      'See: migrate Firebase Firestore usage to app-layer persistence.');
 
-  Future<QuerySnapshot<Map<String, dynamic>>> getUserAccountsOnce(String uid) =>
-      _db.collection('users').doc(uid).collection('monnifyAccounts').orderBy('createdAt', descending: true).get();
+  Future<dynamic> getUserAccountsOnce(String uid) =>
+      throw UnimplementedError('getUserAccountsOnce: app must manage its own account cache. '
+      'See: migrate Firebase Firestore usage to app-layer persistence.');
 
   Future<double> getReservedAccountBalance(String accountReference) async {
-    final snap = await _db
-        .collection('monnify_reserved_accounts')
-        .doc(accountReference)
-        .get();
-    final data = snap.data() ?? {};
-    return (data['totalReceived'] ?? 0) as double;
+    // Firestore-backed balance tracking removed — app must manage its own persistence.
+    throw UnimplementedError('getReservedAccountBalance: app must manage its own balance persistence. '
+    'See: migrate Firebase Firestore usage to app-layer persistence.');
   }
 
   // ---------------------------------------------------------------------------
@@ -492,35 +434,10 @@ class MonnifyService {
     }
   }
 
-  // Webhook helper — call from Cloud Function after signature verification.
-  // Store in Firestore so UI updates real-time with idempotent writes.
+  // Webhook helper — call from Railway Functions after signature verification.
+  // App must provide its own persistence. Firestore dependency removed.
   static Future<void> handleWebhookEvent(Map<String, dynamic> event) async {
-    final db = FirebaseFirestore.instance;
-    final data = event['eventData'] as Map<String, dynamic>? ?? event;
-    final ref = (data['accountReference'] ?? data['destinationAccountInformation']?['accountReference'] ?? '') as String;
-    final txRef = (data['transactionReference'] ?? data['paymentReference'] ?? '') as String;
-    if (txRef.isEmpty) {
-      if (true) print('[Monnify webhook] skipping event — no transactionReference');
-      return;
-    }
-    // Idempotent save — merge will not overwrite existing data if same txRef arrives again
-    await db.collection('monnify_transactions').doc(txRef).set({
-      'accountReference': ref,
-      'transactionReference': txRef,
-      'amountPaid': data['amountPaid'],
-      'totalPayable': data['totalPayable'],
-      'paidOn': data['paidOn'] ?? FieldValue.serverTimestamp(),
-      'paymentStatus': data['paymentStatus'] ?? 'PAID',
-      'raw': event,
-      'createdAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-    // Increment totals on reserved account doc — only if we have a reference
-    if (ref.isNotEmpty) {
-      final amt = (data['amountPaid'] as num?)?.toDouble() ?? 0;
-      await db.collection('monnify_reserved_accounts').doc(ref).set({
-        'totalReceived': FieldValue.increment(amt),
-        'lastPaymentAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-    }
+    throw UnimplementedError('handleWebhookEvent: app must provide its own webhook persistence. '
+    'See: migrate Firebase Firestore usage to app-layer persistence.');
   }
 }
