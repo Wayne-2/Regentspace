@@ -108,7 +108,7 @@ async function webhook(req: Request) {
 }
 
 const server = Bun.serve({
-  hostname: "0.0.0.0",
+  hostname: "::",
   port: Number(env.PORT) || 8080,
   async fetch(req) {
     const name = new URL(req.url).pathname.replace(/^\/+|\/+$/g, "");
