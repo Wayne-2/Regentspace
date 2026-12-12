@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../service/auth_service.dart';
 import '../theme/app_theme.dart';
 
 class ForgotPasswordPage extends StatefulWidget {
-  const ForgotPasswordPage({super.key});
+  final String initialEmail;
+  const ForgotPasswordPage({super.key, this.initialEmail = ''});
 
   @override
   State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
@@ -13,6 +15,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   final _emailController = TextEditingController();
   bool _isLoading = false;
   bool _sent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialEmail.trim().isNotEmpty) {
+      _emailController.text = widget.initialEmail.trim();
+    }
+  }
 
   @override
   void dispose() {
@@ -39,13 +49,23 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     try {
       await AuthService().sendPasswordReset(email);
       if (mounted) setState(() { _sent = true; _isLoading = false; });
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      // Don't reveal whether an email is registered (avoids account enumeration).
+      if (e.code == 'user-not-found') {
+        setState(() => _sent = true);
+      } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red.shade700),
+          SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: Colors.red.shade700),
         );
       }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: Colors.red.shade700),
+      );
     }
   }
 
@@ -54,7 +74,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -111,6 +132,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                 TextField(
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) {
+                    if (!_isLoading) _sendReset();
+                  },
                   decoration: InputDecoration(
                     hintText: 'you@example.com',
                     hintStyle: TextStyle(fontFamily: 'DMSans', fontSize: 13, color: AppColors.textTertiary),

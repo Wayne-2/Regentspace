@@ -121,6 +121,7 @@ class _DataScreenState extends State<DataScreen> {
         await AppNotifications.dataPurchased(
           network: _selectedNetwork!.replaceAll('-data', ''),
         );
+        if (!mounted) return;
         final msg = status == 'delivered' ? 'Data purchase successful' : 'Data purchase pending';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(msg),
@@ -174,7 +175,7 @@ class _DataScreenState extends State<DataScreen> {
                     width: 72,
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
-                      color: selected ? (n['color'] as Color).withOpacity(0.15) : Colors.white,
+                      color: selected ? (n['color'] as Color).withValues(alpha: 0.15) : Colors.white,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: selected ? (n['color'] as Color) : const Color(0xFFE0E0E0),
@@ -200,7 +201,18 @@ class _DataScreenState extends State<DataScreen> {
               controller: _phoneController,
               keyboardType: TextInputType.phone,
               style: TextStyle(fontFamily: 'DMSans', fontSize: 14),
-              decoration: _inputDecoration('e.g. 08012345678'),
+              decoration: _inputDecoration('e.g. 08012345678').copyWith(
+                suffixIcon: _loadingPhone
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : null,
+              ),
             ),
             const SizedBox(height: 20),
             Text('Data Plan',

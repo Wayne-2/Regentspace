@@ -10,6 +10,7 @@ import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'auth_page/login.dart';
 import 'auth_page/networkerror.dart';
 import 'firebase_options.dart';
+import 'navigator.dart';
 import 'service/monnify_config.dart';
 import 'service/push_notification_service.dart';
 import 'service/build_tracker.dart';
@@ -185,8 +186,12 @@ class _LoadingpageState extends State<Loadingpage> {
     _navigated = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      final hasSession = FirebaseAuth.instance.currentUser != null;
       final destination = widget.firebaseOk == true
-          ? MaterialPageRoute(builder: (_) => const Loginpage())
+          ? MaterialPageRoute(
+              builder: (_) => hasSession ? const RegentBottomNav() : const Loginpage(),
+            )
           : MaterialPageRoute(builder: (_) => Networkerror(onRetry: widget.onRetry));
       Navigator.of(context).pushReplacement(destination);
     });

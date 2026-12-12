@@ -15,7 +15,6 @@ import '../service/messaging_service.dart';
 import '../service/app_notifications.dart';
 import '../service/monnify_service.dart';
 import '../service/user_repository.dart';
-import '../theme/app_theme.dart';
 
 class Createaccountpage extends StatefulWidget {
   const Createaccountpage({super.key});
@@ -69,6 +68,11 @@ class _CreateaccountpageState extends State<Createaccountpage> {
       return;
     }
 
+    if (phone.length < 10) {
+      _showError('Please enter a valid mobile number');
+      return;
+    }
+
     if (password.length < 6) {
       _showError('Password must be at least 6 characters long');
       return;
@@ -99,7 +103,7 @@ class _CreateaccountpageState extends State<Createaccountpage> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('Profile save failed: $e — check Firestore rules', style: const TextStyle(fontFamily: 'DMSans', fontSize: 12)),
+                content: const Text("We couldn't save your profile. Please try again.", style: TextStyle(fontFamily: 'DMSans', fontSize: 12)),
                 backgroundColor: Colors.red.shade700,
                 duration: const Duration(seconds: 6),
               ),
@@ -135,64 +139,42 @@ class _CreateaccountpageState extends State<Createaccountpage> {
         // Check existing to avoid duplicates (e.g. retry)
         try {
           final existing = await MonnifyService.instance.getUserAccountsOnce(cred.user!.uid);
-          if (existing.docs.isEmpty) {
+          if (existing.isEmpty) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Virtual account is being created...'), backgroundColor: Color(0xFF740690), duration: Duration(seconds: 3)),
               );
             }
             try {
-              final doc = await MonnifyService.instance.createReservedAccount(getAllAvailableBanks: true);
-              debugPrint('[Monnify DEBUG] success doc=$doc');
+              final doc = await MonnifyService.instance.createReservedAccount(
+                accountName: username,
+                customerEmail: email,
+                customerName: username,
+                getAllAvailableBanks: true,
+              );
+              debugPrint('[Monnify] virtual account result: $doc');
               if (mounted) {
-                final bank = (doc['primaryBankName'] ?? 'your bank').toString();
+                final bank = (doc['primaryBankName'] ?? 'bank').toString();
                 final acct = (doc['primaryAccountNumber'] ?? '').toString();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(acct.isEmpty ? 'Virtual account ready at $bank' : 'Virtual account ready: $bank • $acct'), backgroundColor: Color(0xFF740690)),
+                  SnackBar(
+                    content: Text(
+                      acct.isEmpty ? 'Your virtual account is ready.' : 'Virtual account ready: $bank • $acct',
+                      style: const TextStyle(fontFamily: 'DMSans'),
+                    ),
+                    backgroundColor: const Color(0xFF740690),
+                    duration: const Duration(seconds: 5),
+                  ),
                 );
-                // Visible debug success
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text('Monnify DEBUG success: ${acct.isEmpty ? doc : "$bank • $acct"}', style: TextStyle(fontFamily: 'DMSans', fontSize: 11)),
-                  backgroundColor: Colors.green.shade700,
-                  duration: Duration(seconds: 5),
-                ));
               }
               await AppNotifications.virtualAccountCreated(bankName: (doc['primaryBankName'] ?? 'Monnify').toString(), accountNumber: (doc['primaryAccountNumber'] ?? '').toString());
             } catch (e) {
               debugPrint('Auto virtual account failed: $e');
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text('Monnify DEBUG failed: $e', style: TextStyle(fontFamily: 'DMSans', fontSize: 11)),
-                  backgroundColor: Colors.red.shade700,
-                  duration: Duration(seconds: 8),
-                  action: SnackBarAction(label: 'COPY', textColor: Colors.white, onPressed: () => Clipboard.setData(ClipboardData(text: e.toString()))),
-                ));
-                // Full debug dialog for copy/paste
-                showDialog(context: context, builder: (_) => AlertDialog(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  backgroundColor: Colors.white,
-                  insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-                  title: Text('Monnify debug — create failed', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
-                  content: SingleChildScrollView(child: SelectableText(e.toString(), textAlign: TextAlign.center, style: AppTextStyles.body(color: AppColors.textSecondary))),
-                  actions: [
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                        TextButton(
-                          style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                          onPressed: () { Clipboard.setData(ClipboardData(text: e.toString())); Navigator.pop(context); },
-                          child: Text('Copy', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                        ),
-                        const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                        TextButton(
-                          style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                          onPressed: () => Navigator.pop(context),
-                          child: Text('Close', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                        ),
-                      ],
-                    ),
-                  ],
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text("We couldn't set up your virtual account right now. You can retry from your profile later.", style: TextStyle(fontFamily: 'DMSans')),
+                  backgroundColor: Colors.orange,
+                  duration: Duration(seconds: 6),
                 ));
               }
             }
@@ -200,10 +182,10 @@ class _CreateaccountpageState extends State<Createaccountpage> {
         } catch (e) {
           debugPrint('Check existing accounts failed: $e');
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text('Monnify DEBUG check failed: $e', style: TextStyle(fontFamily: 'DMSans', fontSize: 11)),
-              backgroundColor: Colors.orange.shade700,
-              duration: Duration(seconds: 6),
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text("We couldn't check your account status. Please try again.", style: TextStyle(fontFamily: 'DMSans')),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 5),
             ));
           }
         }
@@ -219,15 +201,11 @@ class _CreateaccountpageState extends State<Createaccountpage> {
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      String msg = e.message ?? "Sign up failed";
-      if (e.code == 'email-already-in-use') msg = "Email already in use";
-      else if (e.code == 'weak-password') msg = "Password too weak";
-      else if (e.code == 'invalid-email') msg = "Invalid email";
-      _showError(msg);
+      _showError(friendlyAuthMessage(e));
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      _showError("Sign up failed: $e");
+      _showError(friendlyAuthMessage(e));
     }
   }
 
@@ -242,12 +220,12 @@ class _CreateaccountpageState extends State<Createaccountpage> {
         debugPrint('Firestore save failed (google): $e');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Profile save failed: $e', style: const TextStyle(fontFamily: 'DMSans', fontSize: 12)), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 5)),
+            SnackBar(content: Text("We couldn't finish setting up your profile. Please try again.", style: const TextStyle(fontFamily: 'DMSans', fontSize: 12)), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 5)),
           );
         }
       }
       final token = await MessagingService().getToken();
-      if (kDebugMode) debugPrint('Google token $token');
+      if (kDebugMode) debugPrint('Google token available: ${token != null && token.isNotEmpty}');
       if (token != null && cred.user != null) {
         await UserRepository.instance.saveFcmToken(uid: cred.user!.uid, token: token);
       }
@@ -262,7 +240,8 @@ class _CreateaccountpageState extends State<Createaccountpage> {
       Navigator.pop(context);
       // Google emails are pre-verified, but phone is missing from Google API — prompt if needed
       final needsPhone = cred.user != null ? await UserRepository.instance.needsPhone(cred.user!.uid) : false;
-      if (needsPhone && mounted) {
+      if (!mounted) return;
+      if (needsPhone) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Google sign-in successful! Please add your phone number to complete your profile.'), backgroundColor: Color(0xFF740690), duration: Duration(seconds: 4)),
         );
@@ -273,62 +252,42 @@ class _CreateaccountpageState extends State<Createaccountpage> {
       if (isNew && cred.user != null) {
         try {
           final existing = await MonnifyService.instance.getUserAccountsOnce(cred.user!.uid);
-          if (existing.docs.isEmpty) {
+          if (existing.isEmpty) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Virtual account is being created...'), backgroundColor: Color(0xFF740690), duration: Duration(seconds: 3)),
               );
             }
             try {
-              final doc = await MonnifyService.instance.createReservedAccount(getAllAvailableBanks: true);
-              debugPrint('[Monnify DEBUG] success (google) doc=$doc');
+              final doc = await MonnifyService.instance.createReservedAccount(
+                accountName: cred.user!.displayName ?? cred.user!.email!.split('@').first,
+                customerEmail: cred.user!.email,
+                customerName: cred.user!.displayName ?? cred.user!.email!.split('@').first,
+                getAllAvailableBanks: true,
+              );
+              debugPrint('[Monnify] virtual account result (google): $doc');
               if (mounted) {
-                final bank = (doc['primaryBankName'] ?? 'your bank').toString();
+                final bank = (doc['primaryBankName'] ?? 'bank').toString();
                 final acct = (doc['primaryAccountNumber'] ?? '').toString();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(acct.isEmpty ? 'Virtual account ready at $bank' : 'Virtual account ready: $bank • $acct'), backgroundColor: Color(0xFF740690)),
+                  SnackBar(
+                    content: Text(
+                      acct.isEmpty ? 'Your virtual account is ready.' : 'Virtual account ready: $bank • $acct',
+                      style: const TextStyle(fontFamily: 'DMSans'),
+                    ),
+                    backgroundColor: const Color(0xFF740690),
+                    duration: const Duration(seconds: 5),
+                  ),
                 );
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text('Monnify DEBUG success: ${acct.isEmpty ? doc : "$bank • $acct"}', style: TextStyle(fontFamily: 'DMSans', fontSize: 11)),
-                  backgroundColor: Colors.green.shade700,
-                  duration: Duration(seconds: 5),
-                ));
               }
               await AppNotifications.virtualAccountCreated(bankName: (doc['primaryBankName'] ?? 'Monnify').toString(), accountNumber: (doc['primaryAccountNumber'] ?? '').toString());
             } catch (e) {
               debugPrint('Auto virtual account failed (google): $e');
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: Text('Monnify DEBUG failed: $e', style: TextStyle(fontFamily: 'DMSans', fontSize: 11)),
-                  backgroundColor: Colors.red.shade700,
-                  duration: Duration(seconds: 8),
-                  action: SnackBarAction(label: 'COPY', textColor: Colors.white, onPressed: () => Clipboard.setData(ClipboardData(text: e.toString()))),
-                ));
-                showDialog(context: context, builder: (_) => AlertDialog(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  backgroundColor: Colors.white,
-                  insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-                  title: Text('Monnify debug — create failed (google)', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
-                  content: SingleChildScrollView(child: SelectableText(e.toString(), textAlign: TextAlign.center, style: AppTextStyles.body(color: AppColors.textSecondary))),
-                  actions: [
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                        TextButton(
-                          style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                          onPressed: () { Clipboard.setData(ClipboardData(text: e.toString())); Navigator.pop(context); },
-                          child: Text('Copy', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                        ),
-                        const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                        TextButton(
-                          style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                          onPressed: () => Navigator.pop(context),
-                          child: Text('Close', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                        ),
-                      ],
-                    ),
-                  ],
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text("We couldn't set up your virtual account right now. You can retry from your profile later.", style: TextStyle(fontFamily: 'DMSans')),
+                  backgroundColor: Colors.orange,
+                  duration: Duration(seconds: 6),
                 ));
               }
             }
@@ -336,10 +295,10 @@ class _CreateaccountpageState extends State<Createaccountpage> {
         } catch (e) {
           debugPrint('Check existing accounts failed (google): $e');
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text('Monnify DEBUG check failed: $e', style: TextStyle(fontFamily: 'DMSans', fontSize: 11)),
-              backgroundColor: Colors.orange.shade700,
-              duration: Duration(seconds: 6),
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text("We couldn't check your account status. Please try again.", style: TextStyle(fontFamily: 'DMSans')),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 5),
             ));
           }
         }
@@ -349,6 +308,7 @@ class _CreateaccountpageState extends State<Createaccountpage> {
       if (!mounted) return;
       final gmail = cred.user?.email ?? '';
       final gNeedsPhone = cred.user != null ? await UserRepository.instance.needsPhone(cred.user!.uid) : false;
+      if (!mounted) return;
       if (gNeedsPhone) {
         // Route to verification page to collect phone (Google has no phone in API)
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => Verificationpage(email: gmail, showPhonePrompt: true)));
@@ -358,11 +318,11 @@ class _CreateaccountpageState extends State<Createaccountpage> {
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      if (e.code != 'cancelled') _showError(e.message ?? 'Google sign-in failed');
+      if (e.code != 'cancelled') _showError(friendlyAuthMessage(e));
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      _showError('Google sign-in failed: $e');
+      _showError(friendlyAuthMessage(e));
     }
   }
 
@@ -451,6 +411,9 @@ class _CreateaccountpageState extends State<Createaccountpage> {
                     suffixicon: '',
                     obscuretext: false,
                     controller: _emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.email],
                   ),
                   const SizedBox(height: 12),
                   Inputarea(
@@ -460,6 +423,9 @@ class _CreateaccountpageState extends State<Createaccountpage> {
                     suffixicon: '',
                     obscuretext: false,
                     controller: _usernameController,
+                    keyboardType: TextInputType.name,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.name],
                   ),
                   const SizedBox(height: 12),
                   Inputarea(
@@ -469,6 +435,10 @@ class _CreateaccountpageState extends State<Createaccountpage> {
                     suffixicon: '',
                     obscuretext: false,
                     controller: _phoneController,
+                    keyboardType: TextInputType.phone,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.telephoneNumber],
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   ),
                   const SizedBox(height: 12),
                   InputAreaForPassword(
@@ -476,6 +446,8 @@ class _CreateaccountpageState extends State<Createaccountpage> {
                     label: 'Password',
                     placeholder: 'Enter your password',
                     controller: _passwordController,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.newPassword],
                   ),
                   const SizedBox(height: 12),
                   InputAreaForPassword(
@@ -483,6 +455,9 @@ class _CreateaccountpageState extends State<Createaccountpage> {
                     label: 'Confirm Password',
                     placeholder: 'Re-enter your password',
                     controller: _confirmPasswordController,
+                    textInputAction: TextInputAction.done,
+                    autofillHints: const [AutofillHints.newPassword],
+                    onSubmitted: (_) => _createAccount(),
                   ),
                   const SizedBox(height: 16),
                   GestureDetector(

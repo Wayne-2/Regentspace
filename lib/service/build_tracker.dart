@@ -70,6 +70,19 @@ class BuildTracker {
     _loadBuilds();
   }
 
+  /// Clears all in-memory and persisted builds. Call on logout / user switch
+  /// so a different account never sees the previous user's builds or APKs.
+  Future<void> reset() async {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    builds.value = [];
+    try {
+      await _box?.clear();
+    } catch (e) {
+      debugPrint('[BuildTracker] reset clear failed: $e');
+    }
+  }
+
   void _loadBuilds() {
     final list = <BuildInfo>[];
     for (var i = 0; i < (_box?.length ?? 0); i++) {

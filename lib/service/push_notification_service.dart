@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'notification_store.dart';
+import 'user_repository.dart';
 
 /// Central push notification service for the app.
 /// Handles:
@@ -23,9 +25,17 @@ class PushNotificationService {
   bool _initialized = false;
   StreamSubscription<RemoteMessage>? _onMessageSub;
   StreamSubscription<RemoteMessage>? _onOpenedAppSub;
+  StreamSubscription<String>? _tokenRefreshSub;
 
   // Callback when user taps a notification (payload = data)
   void Function(Map<String, dynamic> data)? onNotificationTap;
+
+  Future<void> _saveToken(String? token) async {
+    if (token == null || token.isEmpty) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    await UserRepository.instance.saveFcmToken(uid: uid, token: token);
+  }
 
   Future<void> init({void Function(RemoteMessage)? onForegroundMessage}) async {
     if (_initialized) return;
@@ -104,10 +114,11 @@ class PushNotificationService {
 
     // 3. Token
     final token = await _fcm.getToken();
-    if (kDebugMode) debugPrint('FCM token: $token');
-    _fcm.onTokenRefresh.listen((newToken) {
-      if (kDebugMode) debugPrint('FCM token refreshed: $newToken');
-      // TODO: send to server / Firestore
+    if (kDebugMode) debugPrint('FCM token available: ${token != null && token.isNotEmpty}');
+    unawaited(_saveToken(token));
+    _tokenRefreshSub = _fcm.onTokenRefresh.listen((newToken) {
+      if (kDebugMode) debugPrint('FCM token refreshed');
+      unawaited(_saveToken(newToken));
     });
 
     // 4. Foreground handler - show local notification
@@ -139,7 +150,6 @@ class PushNotificationService {
 
   Future<void> _showLocalNotification(RemoteMessage message) async {
     final notification = message.notification;
-    final android = message.notification?.android;
     // Use title/body from notification or data
     final title = notification?.title ?? message.data['title'] ?? 'Regentspace';
     final body = notification?.body ?? message.data['body'] ?? '';
@@ -285,5 +295,6 @@ class PushNotificationService {
   void dispose() {
     _onMessageSub?.cancel();
     _onOpenedAppSub?.cancel();
+    _tokenRefreshSub?.cancel();
   }
 }

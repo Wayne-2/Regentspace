@@ -3,8 +3,10 @@
 /// Regentspace Builder — Code Generator
 ///
 /// Reads a build JSON file and generates a complete Flutter project.
-/// Usage: dart generator/generate.dart <input.json> <output_dir>
+/// Usage: `dart generator/generate.dart <input.json> <output_dir>`
 ///
+library;
+
 import 'dart:io';
 import 'dart:convert';
 import 'package:path/path.dart' as p;
@@ -45,7 +47,7 @@ class BuildGenerator {
   BuildGenerator(this.config, {required this.jsonStr, required this.templateDir}) {
     app = config['app'] as Map<String, dynamic>? ?? {};
     firebase = config['firebase'] as Map<String, dynamic>? ?? {};
-    final Map<String, dynamic> theme =
+    theme =
       config['theme'] as Map<String, dynamic>? ??
           {'primaryColor': '#6C0090', 'accentColor': '#740690', 'background': '#F5F5F7'};
     screens = config['screens'] as List<dynamic>? ?? [];
@@ -132,15 +134,16 @@ class BuildGenerator {
     }
   }
 
-  /// Copy VTPass service screens from template to output
+  /// Copy shared screen templates that are not generated from the canva JSON.
   void _copyVtpassScreens(String screensDir) {
-    final vtpassScreens = [
+    final commonScreens = [
       'airtime_screen.dart',
       'data_screen.dart',
       'cable_tv_screen.dart',
       'electricity_screen.dart',
+      'forgot_password_screen.dart',
     ];
-    for (final file in vtpassScreens) {
+    for (final file in commonScreens) {
       final src = File('$templateDir/lib/screens/$file');
       if (src.existsSync()) {
         src.copySync('$screensDir/$file');
@@ -193,6 +196,8 @@ class BuildGenerator {
       ..writeln('  google_sign_in: ^6.2.2')
       ..writeln('  http: ^1.2.2')
       ..writeln('  hive_flutter: ^1.1.0')
+      ..writeln('  path: ^1.9.0')
+      ..writeln('  crypto: ^3.0.0')
       ..writeln('  intl: ^0.19.0')
       ..writeln()
       ..writeln('dev_dependencies:')
@@ -1519,6 +1524,7 @@ import '../service/push_notification_service.dart';
 import '../service/monnify_service.dart';
 import '../service/monnify_config.dart';
 import 'signup_screen.dart';
+import 'forgot_password_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -1543,22 +1549,13 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _forgotPassword() async {
-    final email = _emailCtrl.text.trim();
-    if (email.isEmpty || !email.contains('@')) {
-      setState(() => _error = 'Enter your email above, then tap Forgot password');
-      return;
-    }
-    try {
-      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Reset link sent to $email'), backgroundColor: config.getThemeColor('primaryColor', fallback: const Color(0xFF6C0090))),
-      );
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red.shade700),
-      );
-    }
+  void _forgotPassword() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ForgotPasswordScreen(initialEmail: _emailCtrl.text.trim()),
+      ),
+    );
   }
 
   Future<void> _login() async {

@@ -12,7 +12,7 @@ import 'package:flutter/foundation.dart';
 /// scope data to the regentspace account that owns it, the platform signs into
 /// the builder project with a dedicated account per regentspace account:
 ///
-///   owner-<random hex>@platform.regentspace.app
+///   `owner-<random hex>@platform.regentspace.app`
 ///
 /// Both the address and the password are random and are kept in the regentspace
 /// project's own user document (`users/{uid}.builderAccount`), which only that

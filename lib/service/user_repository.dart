@@ -119,7 +119,7 @@ class UserRepository {
     }
   }
 
-  /// Store FCM token alongside profile for targeted pushes (user_<uid> topic already handled elsewhere)
+  /// Store FCM token alongside profile for targeted pushes (`user_<uid>` topic already handled elsewhere)
   Future<void> saveFcmToken({required String uid, required String token}) async {
     try {
       await _users.doc(uid).set({
@@ -144,7 +144,7 @@ class UserRepository {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid == null) return 0.0;
       final snap = await _users.doc(uid).get();
-      final data = snap.data() as Map<String, dynamic>?;
+      final data = snap.data();
       final ledger = data?['ledger'] as List<dynamic>? ?? [];
       if (ledger.isEmpty) return 0.0;
       double balance = 0.0;

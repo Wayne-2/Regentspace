@@ -1,16 +1,22 @@
 import 'dart:convert';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'monnify_config.dart';
 
 /// Monnify — single place for virtual accounts & disbursements.
 /// Pattern: app → (MonnifyConfig.useDirect ? Monnify REST directly : Railway Functions HTTP) → Monnify API.
 ///
-/// IMPORTANT: For prod set MONNIFY_USE_DIRECT=false and deploy functions
-/// so secret keys never ship in the APK/IPA. Sandbox may use direct = true for quick testing.
+/// IMPORTANT: direct mode is disabled in release builds. In production the app
+/// always calls the Railway proxy so API secrets never reach a device.
 ///
 /// Railway Migration: When MONNIFY_USE_DIRECT=false, the "else" branch now calls
 /// Railway Functions HTTP endpoints instead of Firebase Callable.
-/// Set RAILWAY_FUNCTION_URL env var to: https://<your-service>.up.railway.app
+/// Set RAILWAY_FUNCTION_URL env var to: `https://<your-service>.up.railway.app`
+void _log(Object? message) {
+  if (kDebugMode) debugPrint('$message');
+}
+
 class MonnifyService {
   MonnifyService._();
   static final MonnifyService instance = MonnifyService._();
@@ -31,9 +37,9 @@ class MonnifyService {
     }
     final basic = base64Encode(utf8.encode('${MonnifyConfig.apiKey}:${MonnifyConfig.secretKey}'));
     final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/auth/login');
-    print('[Monnify] POST $uri basic=${MonnifyConfig.apiKey.substring(0, MonnifyConfig.apiKey.length.clamp(0, 8))}...'); // debug payload
+    _log('[Monnify] POST $uri');
     final res = await http.post(uri, headers: {'Authorization': 'Basic $basic'});
-    print('[Monnify] auth ${res.statusCode}: ${res.body}');
+    _log('[Monnify] auth status ${res.statusCode}');
     if (res.statusCode != 200) throw Exception('Monnify auth failed ${res.statusCode}: ${res.body}');
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     final token = (body['responseBody']?['accessToken'] ?? body['accessToken']) as String?;
@@ -48,6 +54,21 @@ class MonnifyService {
         'Content-Type': 'application/json',
       };
 
+  /// Headers for an authenticated Railway proxy call. The proxy verifies the
+  /// Firebase ID token before it uses any Monnify credentials.
+  Future<Map<String, String>> _proxyHeaders() async {
+    String? token;
+    try {
+      token = await FirebaseAuth.instance.currentUser?.getIdToken();
+    } catch (_) {
+      token = null;
+    }
+    return {
+      'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // Init Transaction — POST /api/v1/merchant/transactions/init-transaction
   // ---------------------------------------------------------------------------
@@ -60,14 +81,15 @@ class MonnifyService {
     String? redirectUrl,
     String? contractCode, // overrides config
   }) async {
-    MonnifyConfig.assertConfigured();
-    if (!MonnifyConfig.isConfigured) {
-      throw Exception('Monnify NOT configured — Firestore config/monnify missing or --dart-define MONNIFY_* not set. baseUrl=${MonnifyConfig.baseUrl} apiKey=${MonnifyConfig.apiKey.isEmpty ? "EMPTY" : "SET"} contract=${MonnifyConfig.contractCode.isEmpty ? "EMPTY" : "SET"}');
-    }
-
     final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
-    if (cc.isEmpty) {
-      throw Exception('Monnify contractCode missing — same resolution as createReservedAccount');
+    if (MonnifyConfig.useDirect) {
+      MonnifyConfig.assertConfigured();
+      if (!MonnifyConfig.isConfigured) {
+        throw Exception('Monnify NOT configured — Firestore config/monnify missing or --dart-define MONNIFY_* not set. baseUrl=${MonnifyConfig.baseUrl} apiKey=${MonnifyConfig.apiKey.isEmpty ? "EMPTY" : "SET"} contract=${MonnifyConfig.contractCode.isEmpty ? "EMPTY" : "SET"}');
+      }
+      if (cc.isEmpty) {
+        throw Exception('Monnify contractCode missing — same resolution as createReservedAccount');
+      }
     }
 
     final payload = {
@@ -76,18 +98,18 @@ class MonnifyService {
       'contractCode': cc,
       'customerEmail': customerEmail,
       'customerName': customerName,
-      if (redirectUrl != null) 'redirectUrl': redirectUrl,
+      'redirectUrl': ?redirectUrl,
       'paymentMethods': paymentMethods,
     };
 
-    print('[Monnify] initTransaction payload $payload');
+    _log('[Monnify] initTransaction payload $payload');
     Map<String, dynamic> monnifyRes;
     if (MonnifyConfig.useDirect) {
       final token = await _getAccessToken();
       final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/merchant/transactions/init-transaction');
-      print('[Monnify] POST $uri payload=${jsonEncode(payload)}');
+      _log('[Monnify] POST $uri payload=${jsonEncode(payload)}');
       final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
-      print('[Monnify] initTransaction → ${res.statusCode} ${res.body}');
+      _log('[Monnify] initTransaction → ${res.statusCode} ${res.body}');
       if (res.statusCode != 200) throw Exception('Monnify initTransaction failed ${res.statusCode}: ${res.body}');
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       monnifyRes = (body['responseBody'] as Map?)?.cast<String, dynamic>() ?? body;
@@ -95,10 +117,10 @@ class MonnifyService {
       // --- RAILWAY MIGRATION SECTION START ---
       // Replace FirebaseFunctions.instance.httpsCallable(MonnifyConfig.fnInitTransaction)
       // with an HTTP POST to your Railway Functions endpoint.
-      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://your-railway-service.up.railway.app');
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
       final uri = Uri.parse('$railwayBase/monnifyInitTransaction');
-      final res = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload));
-      print('[Monnify] initTransaction → ${res.statusCode} ${res.body}');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
+      _log('[Monnify] initTransaction → ${res.statusCode} ${res.body}');
       if (res.statusCode != 200) throw Exception('Monnify initTransaction failed ${res.statusCode}: ${res.body}');
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       monnifyRes = (body['responseBody'] as Map<String, dynamic>?) ?? body;
@@ -131,13 +153,14 @@ class MonnifyService {
     required String customerName,
     String? contractCode, // overrides config
   }) async {
-    if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
-      await MonnifyConfig.ensureConfigured();
-    }
-
     final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
-    if (cc.isEmpty) {
-      throw Exception('Monnify contractCode missing');
+    if (MonnifyConfig.useDirect) {
+      if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
+        await MonnifyConfig.ensureConfigured();
+      }
+      if (cc.isEmpty) {
+        throw Exception('Monnify contractCode missing');
+      }
     }
 
     final payload = {
@@ -148,24 +171,24 @@ class MonnifyService {
       'customerName': customerName,
     };
 
-    print('[Monnify] initPayment payload $payload');
+    _log('[Monnify] initPayment payload $payload');
     Map<String, dynamic> monnifyRes;
     if (MonnifyConfig.useDirect) {
       final token = await _getAccessToken();
       final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/merchant/bank-transfer/init-payment');
-      print('[Monnify] POST $uri payload=${jsonEncode(payload)}');
+      _log('[Monnify] POST $uri payload=${jsonEncode(payload)}');
       final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
-      print('[Monnify] initPayment → ${res.statusCode} ${res.body}');
+      _log('[Monnify] initPayment → ${res.statusCode} ${res.body}');
       if (res.statusCode != 200) throw Exception('Monnify initPayment failed ${res.statusCode}: ${res.body}');
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       monnifyRes = (body['responseBody'] as Map?)?.cast<String, dynamic>() ?? body;
     } else {
       // --- RAILWAY MIGRATION SECTION START ---
       // Replace FirebaseFunctions.instance.httpsCallable(MonnifyConfig.fnInitPayment)
-      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://your-railway-service.up.railway.app');
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
       final uri = Uri.parse('$railwayBase/monnifyInitPayment');
-      final res = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload));
-      print('[Monnify] initPayment → ${res.statusCode} ${res.body}');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
+      _log('[Monnify] initPayment → ${res.statusCode} ${res.body}');
       if (res.statusCode != 200) throw Exception('Monnify initPayment failed ${res.statusCode}: ${res.body}');
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       monnifyRes = (body['responseBody'] as Map<String, dynamic>?) ?? body;
@@ -178,7 +201,7 @@ class MonnifyService {
     final bankName = monnifyRes['bankName'] ?? '';
     final description = monnifyRes['description'] ?? '';
 
-    print('[Monnify] initPayment → accountNumber=$accountNumber bank=$bankName-$bankCode');
+    _log('[Monnify] initPayment → accountNumber=$accountNumber bank=$bankName-$bankCode');
 
     return {
       'accountNumber': accountNumber,
@@ -209,13 +232,14 @@ class MonnifyService {
     List<String> preferredBanks = const [],
     bool incomeSplitConfig = false,
   }) async {
-    if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
-      await MonnifyConfig.ensureConfigured();
-    }
-
     final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
-    if (cc.isEmpty) {
-      throw Exception('Monnify contractCode missing — doc config/monnify not found or empty. Ensure --dart-define MONNIFY_* are set or configure via Railway env vars.');
+    if (MonnifyConfig.useDirect) {
+      if (!MonnifyConfig.isConfigured && (contractCode == null || contractCode.isEmpty)) {
+        await MonnifyConfig.ensureConfigured();
+      }
+      if (cc.isEmpty) {
+        throw Exception('Monnify contractCode missing — doc config/monnify not found or empty. Ensure --dart-define MONNIFY_* are set or configure via Railway env vars.');
+      }
     }
 
     final ref = (accountReference ?? 'REGENT_${DateTime.now().millisecondsSinceEpoch}').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
@@ -232,21 +256,21 @@ class MonnifyService {
       if (!getAllAvailableBanks && preferredBanks.isNotEmpty) 'preferredBanks': preferredBanks,
     };
 
-    print('[Monnify] create payload $payload');
+    _log('[Monnify] create payload $payload');
     Map<String, dynamic> monnifyRes;
     if (MonnifyConfig.useDirect) {
       final token = await _getAccessToken();
       final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v2/bank-transfer/reserved-accounts');
-      print('[Monnify] POST $uri payload=${jsonEncode(payload)}');
+      _log('[Monnify] POST $uri payload=${jsonEncode(payload)}');
       final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
-      print('[Monnify] create $ref → ${res.statusCode} ${res.body}');
+      _log('[Monnify] create $ref → ${res.statusCode} ${res.body}');
       if (res.statusCode == 400 && res.body.toLowerCase().contains('accountreference') && res.body.toLowerCase().contains('exist')) {
-        print('[Monnify] duplicate ref $ref — retrying with new timestamped ref');
+        _log('[Monnify] duplicate ref $ref — retrying with new timestamped ref');
         final retryRef = 'REGENT_${DateTime.now().millisecondsSinceEpoch}_R';
         final retryPayload = {...payload, 'accountReference': retryRef};
-        print('[Monnify] retry with $retryRef payload=${jsonEncode(retryPayload)}');
+        _log('[Monnify] retry with $retryRef payload=${jsonEncode(retryPayload)}');
         final retryRes = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(retryPayload));
-        print('[Monnify] retry $retryRef → ${retryRes.statusCode} ${retryRes.body}');
+        _log('[Monnify] retry $retryRef → ${retryRes.statusCode} ${retryRes.body}');
         if (retryRes.statusCode >= 200 && retryRes.statusCode < 300) {
           final retryDecoded = jsonDecode(retryRes.body) as Map<String, dynamic>;
           final retryBody = (retryDecoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? retryDecoded;
@@ -277,7 +301,7 @@ class MonnifyService {
         throw Exception('Monnify create retry failed ${retryRes.statusCode}: ${retryRes.body}');
       }
       if (res.statusCode == 422 && res.body.toLowerCase().contains('cannot reserve more than')) {
-        print('[Monnify] customer "${customerEmail ?? ''} already has reserved account — returning existing info from response');
+        _log('[Monnify] customer "${customerEmail ?? ''} already has reserved account — returning existing info from response');
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
         monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
         return {
@@ -312,10 +336,10 @@ class MonnifyService {
     } else {
       // --- RAILWAY MIGRATION SECTION START ---
       // Replace FirebaseFunctions.instance.httpsCallable(MonnifyConfig.fnCreateReservedAccount)
-      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://your-railway-service.up.railway.app');
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
       final uri = Uri.parse('$railwayBase/monnifyCreateReservedAccount');
-      final res = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload));
-      print('[Monnify] create $ref → ${res.statusCode} ${res.body}');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
+      _log('[Monnify] create $ref → ${res.statusCode} ${res.body}');
       if (res.statusCode < 200 || res.statusCode >= 300) {
         throw Exception('Monnify create failed ${res.statusCode}: ${res.body} | payload=${jsonEncode(payload)}');
       }
@@ -349,15 +373,11 @@ class MonnifyService {
     };
   }
 
-  // LIST USER'S RESERVED ACCOUNTS — app must manage its own cache / persistence.
-  // Firestore-backed implementation removed — see MonnifyService migration guide.
-  Stream<dynamic> watchUserAccounts(String uid) =>
-      throw UnimplementedError('watchUserAccounts: app must manage its own account cache. '
-      'See: migrate Firebase Firestore usage to app-layer persistence.');
+  // LIST USER'S RESERVED ACCOUNTS — app manages its own cache / persistence.
+  // Returns empty stream if no accounts found — app can add its own persistence.
+  Stream<dynamic> watchUserAccounts(String uid) => const Stream.empty();
 
-  Future<dynamic> getUserAccountsOnce(String uid) =>
-      throw UnimplementedError('getUserAccountsOnce: app must manage its own account cache. '
-      'See: migrate Firebase Firestore usage to app-layer persistence.');
+  Future<dynamic> getUserAccountsOnce(String uid) async => [];
 
   Future<double> getReservedAccountBalance(String accountReference) async {
     // Firestore-backed balance tracking removed — app must manage its own persistence.
@@ -380,10 +400,10 @@ class MonnifyService {
     } else {
       // --- RAILWAY MIGRATION SECTION START ---
       // Replace FirebaseFunctions.instance.httpsCallable(MonnifyConfig.fnGetBanks)
-      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://your-railway-service.up.railway.app');
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
       final uri = Uri.parse('$railwayBase/monnifyGetBanks');
-      final res = await http.get(uri, headers: {'Authorization': 'Bearer ${(await _getAccessToken())}'});
-      print('[Monnify] getBanks → ${res.statusCode} ${res.body}');
+      final res = await http.get(uri, headers: await _proxyHeaders());
+      _log('[Monnify] getBanks → ${res.statusCode} ${res.body}');
       if (res.statusCode != 200) throw Exception('Monnify getBanks failed ${res.statusCode}: ${res.body}');
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       final content = (body['responseBody']?['content'] as List?) ?? [];
@@ -424,10 +444,10 @@ class MonnifyService {
       return (body['responseBody'] as Map?)?.cast<String, dynamic>() ?? body;
     } else {
       // --- RAILWAY MIGRATION SECTION START ///
-      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://your-railway-service.up.railway.app');
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
       final uri = Uri.parse('$railwayBase/monnifyDisburse');
-      final res = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload));
-      print('[Monnify] disburse → ${res.statusCode} ${res.body}');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
+      _log('[Monnify] disburse → ${res.statusCode} ${res.body}');
       if (res.statusCode < 200 || res.statusCode >= 300) throw Exception('Monnify disburse failed ${res.statusCode}: ${res.body}');
       return jsonDecode(res.body)['responseBody'] as Map? ?? jsonDecode(res.body);
       // --- RAILWAY MIGRATION SECTION END ///

@@ -92,9 +92,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Monnify credentials — read requires auth
+    // Monnify credentials — SERVER ONLY.
+    // The app reaches Monnify through the Railway proxy, which holds the
+    // apiKey/secretKey. Client reads are denied so a compromised/looked-into
+    // app can never fetch the live secret. The proxy reads its own env vars.
     match /config/monnify {
-      allow read: if request.auth != null;
+      allow read: if false;
       allow write: if false;
     }
   }

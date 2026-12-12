@@ -1,6 +1,45 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+/// Maps an auth/exception object to a short, friendly, non-technical message
+/// safe to show end users. Never leaks stack traces, codes, or raw server text.
+String friendlyAuthMessage(Object error) {
+  if (error is FirebaseAuthException) {
+    switch (error.code) {
+      case 'invalid-email':
+        return 'That email address looks invalid. Please check and try again.';
+      case 'user-disabled':
+        return 'This account has been disabled. Please contact support.';
+      case 'user-not-found':
+      case 'wrong-password':
+      case 'invalid-credential':
+        return 'Incorrect email or password. Please try again.';
+      case 'email-already-in-use':
+        return 'An account with this email already exists. Try logging in instead.';
+      case 'weak-password':
+        return 'Your password is too weak. Please use at least 6 characters.';
+      case 'too-many-requests':
+        return 'Too many attempts. Please wait a moment and try again.';
+      case 'network-request-failed':
+        return 'No internet connection. Check your network and try again.';
+      case 'account-exists-with-different-credential':
+        return 'This email is registered with a different sign-in method. Please use that method.';
+      case 'provider-already-linked':
+      case 'credential-already-in-use':
+        return 'This account is already linked. Please try signing in instead.';
+      case 'requires-recent-login':
+        return 'For your security, please log in again to continue.';
+      case 'operation-not-allowed':
+        return 'This sign-in method is currently unavailable. Please try another way.';
+      case 'cancelled':
+        return 'Sign-in was cancelled.';
+      default:
+        return 'Something went wrong. Please try again.';
+    }
+  }
+  return 'Something went wrong. Please try again.';
+}
+
 /// Simple wrapper around FirebaseAuth for the app.
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;

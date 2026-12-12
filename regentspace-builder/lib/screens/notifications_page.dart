@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../service/notification_store.dart';
-import '../service/app_tenant.dart';
 
 class NotificationsPage extends StatefulWidget {
   const NotificationsPage({super.key});
@@ -122,7 +121,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                         Container(
                           width: 34, height: 34,
                           decoration: BoxDecoration(
-                            color: n.isRead ? const Color(0xFFF0F0F0) : const Color(0xFF6C0090).withOpacity(0.1),
+                            color: n.isRead ? const Color(0xFFF0F0F0) : const Color(0xFF6C0090).withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Icon(

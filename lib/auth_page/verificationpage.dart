@@ -89,6 +89,7 @@ class _VerificationpageState extends State<Verificationpage> {
           final u = FirebaseAuth.instance.currentUser;
           if (u != null) await UserRepository.instance.touchLogin(u);
         } catch (_) {}
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Email verified ✓'), backgroundColor: Color(0xFF740690)),
         );
@@ -102,7 +103,7 @@ class _VerificationpageState extends State<Verificationpage> {
       if (!mounted) return;
       setState(() => _checking = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Check failed: $e'), backgroundColor: const Color(0xFF740690)),
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: const Color(0xFF740690)),
       );
     }
   }
@@ -117,15 +118,13 @@ class _VerificationpageState extends State<Verificationpage> {
       );
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
-      String msg = e.message ?? 'Could not resend';
-      if (e.code == 'too-many-requests') msg = 'Too many requests. Try again in a minute.';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: const Color(0xFF740690)),
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: const Color(0xFF740690)),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Resend failed: $e'), backgroundColor: const Color(0xFF740690)),
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: const Color(0xFF740690)),
       );
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -163,7 +162,7 @@ class _VerificationpageState extends State<Verificationpage> {
       if (!mounted) return;
       setState(() => _phoneSaving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save phone: $e'), backgroundColor: const Color(0xFF740690)),
+        const SnackBar(content: Text("We couldn't save your phone number. Please try again."), backgroundColor: Color(0xFF740690)),
       );
     }
   }
@@ -241,7 +240,7 @@ class _VerificationpageState extends State<Verificationpage> {
               decoration: BoxDecoration(
                 color: _isVerified ? const Color(0xFFE8F5E9) : const Color(0xFFFFF3E0),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: _isVerified ? const Color(0xFF4CAF50).withOpacity(0.3) : const Color(0xFFFF9800).withOpacity(0.3)),
+                border: Border.all(color: _isVerified ? const Color(0xFF4CAF50).withValues(alpha: 0.3) : const Color(0xFFFF9800).withValues(alpha: 0.3)),
               ),
               child: Row(
                 children: [
@@ -275,7 +274,7 @@ class _VerificationpageState extends State<Verificationpage> {
                         const SizedBox(height: 2),
                         Text(
                           _isVerified ? 'Your email is confirmed. You\'re all set.' : 'We sent a verification link. Tap it in your inbox (check spam too). This page auto-checks every 3s.',
-                          style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withOpacity(0.6)),
+                          style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withValues(alpha: 0.6)),
                         ),
                       ],
                     ),
@@ -351,7 +350,7 @@ class _VerificationpageState extends State<Verificationpage> {
                 decoration: BoxDecoration(
                   color: const Color(0xFFF3E5F5),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFF740690).withOpacity(0.15)),
+                  border: Border.all(color: const Color(0xFF740690).withValues(alpha: 0.15)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -366,7 +365,7 @@ class _VerificationpageState extends State<Verificationpage> {
                     const SizedBox(height: 6),
                     Text(
                       'Google doesn\'t share phone numbers. Please add yours so we can store it and create your virtual account correctly.',
-                      style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withOpacity(0.6)),
+                      style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withValues(alpha: 0.6)),
                     ),
                     const SizedBox(height: 12),
                     TextField(

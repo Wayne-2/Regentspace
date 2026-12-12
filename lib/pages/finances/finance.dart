@@ -8,11 +8,11 @@ import '../../components/loadingpopup.dart';
 import '../../components/recent_activities.dart';
 import '../../service/app_notifications.dart';
 import '../../service/monnify_service.dart';
-import '../../service/monnify_config.dart';
 import '../../service/user_repository.dart';
 import 'managerates.dart';
 import 'monitor_interest.dart';
 import 'all_recent_activity.dart';
+import 'withdraw_profit_sheet.dart';
 
 class Finances extends StatefulWidget {
   const Finances({super.key});
@@ -27,56 +27,19 @@ class _FinancesState extends State<Finances> {
     return NumberFormat.currency(locale: 'en_NG', symbol: '₦', decimalDigits: 2).format(v);
   }
 
+  void _openWithdrawSheet(double balance) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => WithdrawProfitSheet(balance: balance),
+    );
+  }
+
   final List<Map<String, String>> supportedBanks = const [
     {"name": "Wema Bank", "code": "035"},
     {"name": "Sterling Bank", "code": "232"},
   ];
-
-  void _showActionAlert({
-    required String title,
-    required String message,
-    required String confirmLabel,
-    required VoidCallback onConfirm,
-    Color? confirmColor,
-  }) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        backgroundColor: Colors.white,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-        title: Text(title, textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
-        content: Text(message, textAlign: TextAlign.center, style: AppTextStyles.body(color: AppColors.textSecondary)),
-        actions: [
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-              TextButton(
-                onPressed: onConfirm,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: const RoundedRectangleBorder(),
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-                child: Text(confirmLabel, style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-              ),
-              Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: const RoundedRectangleBorder(),
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-                child: Text("Cancel", style: AppTextStyles.body(color: AppColors.primary)),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
 
   void _showBankSelectionSheet(BuildContext context) {
     showModalBottomSheet(
@@ -183,6 +146,8 @@ class _FinancesState extends State<Finances> {
   }
 
   Future<void> _createVirtualAccount(String bankCode) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
     showDialog(context: context, barrierDismissible: false, builder: (_) => const Center(child: Loadingpopup()));
     try {
       final doc = await MonnifyService.instance.createReservedAccount(
@@ -193,16 +158,16 @@ class _FinancesState extends State<Finances> {
       final bank = (doc['primaryBankName'] ?? bankCode).toString();
       await AppNotifications.virtualAccountCreated(bankName: bank, accountNumber: acct);
       if (!mounted) return;
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
+      navigator.pop();
+      messenger.showSnackBar(
         SnackBar(content: Text('Virtual account created: $bank • $acct'), backgroundColor: AppColors.primary),
       );
     } catch (e) {
       debugPrint('[Monnify] manual create failed: $e');
       if (!mounted) return;
-      Navigator.pop(context);
+      navigator.pop();
       await AppNotifications.virtualAccountFailed();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      messenger.showSnackBar(SnackBar(
         content: Text('Failed: $e', style: AppTextStyles.body(color: Colors.white)),
         backgroundColor: AppColors.error,
         duration: const Duration(seconds: 4),
@@ -283,8 +248,8 @@ class _FinancesState extends State<Finances> {
                           Row(
                             children: [
                               Shimmer.fromColors(
-                                baseColor: AppColors.primary.withOpacity(0.3),
-                                highlightColor: AppColors.primary.withOpacity(0.1),
+                                baseColor: AppColors.primary.withValues(alpha: 0.3),
+                                highlightColor: AppColors.primary.withValues(alpha: 0.1),
                                 child: Container(
                                   width: 8,
                                   height: 8,
@@ -297,6 +262,18 @@ class _FinancesState extends State<Finances> {
                               const SizedBox(width: 6),
                               Text('Setting up virtual account...', style: AppTextStyles.caption(color: AppColors.textTertiary)),
                             ],
+                          ),
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: () => _showBankSelectionSheet(context),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              side: const BorderSide(color: AppColors.primaryLight),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            ),
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text('Create virtual account'),
                           ),
                         ],
                       ),
@@ -315,14 +292,46 @@ class _FinancesState extends State<Finances> {
 
                       return Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        child: Row(
                           children: [
-                            Text("Total Balance", style: AppTextStyles.caption(color: AppColors.textTertiary)),
-                            const SizedBox(height: 4),
-                            Text(displayBalance, style: AppTextStyles.display(color: AppColors.primaryDark)),
-                            const SizedBox(height: 2),
-                            Text('$bankName • $last4', style: AppTextStyles.caption(color: AppColors.textTertiary)),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text("Total Balance", style: AppTextStyles.caption(color: AppColors.textTertiary)),
+                                  const SizedBox(height: 4),
+                                  Text(displayBalance, style: AppTextStyles.display(color: AppColors.primaryDark)),
+                                  const SizedBox(height: 2),
+                                  Text('$bankName • $last4', style: AppTextStyles.caption(color: AppColors.textTertiary)),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: balance > 0 ? () => _openWithdrawSheet(balance.toDouble()) : null,
+                                borderRadius: BorderRadius.circular(12),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: balance > 0 ? AppColors.primary : AppColors.border,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.arrow_upward_rounded, size: 16, color: balance > 0 ? Colors.white : AppColors.textHint),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'Withdraw',
+                                        style: AppTextStyles.label(color: balance > 0 ? Colors.white : AppColors.textHint),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       );
@@ -427,34 +436,7 @@ class _FinancesState extends State<Finances> {
               const SizedBox(height: 6),
 
               // ── Finance summary card ──
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    color: AppColors.primarySoft,
-                    border: Border.all(color: AppColors.primaryLight, width: 1),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text("Finance Summary", style: AppTextStyles.titleSmall(color: AppColors.primaryDark)),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(child: _buildSummaryTile("Interest Rate", "---")),
-                          Container(width: 1, height: 32, color: AppColors.primaryLight),
-                          Expanded(child: _buildSummaryTile("Today's Earnings", "---")),
-                          Container(width: 1, height: 32, color: AppColors.primaryLight),
-                          Expanded(child: _buildSummaryTile("Withdrawal Balance", "---")),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              _FinanceSummaryCard(uid: uid),
 
               const SizedBox(height: 16),
 
@@ -484,8 +466,101 @@ class _FinancesState extends State<Finances> {
       ),
     );
   }
+}
 
-  Widget _buildSummaryTile(String label, String value) {
+class _FinanceSummaryCard extends StatelessWidget {
+  final String? uid;
+  const _FinanceSummaryCard({this.uid});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: uid == null ? null : UserRepository.instance.watchUser(uid!),
+        builder: (context, userSnap) {
+          final data = userSnap.data?.data();
+          final primary = data?['primaryVirtualAccount'] as Map<String, dynamic>?;
+          final acctRef = (primary?['accountReference'] as String?) ?? '';
+          return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: acctRef.isEmpty
+                ? null
+                : FirebaseFirestore.instance
+                    .collection('monnify_reserved_accounts')
+                    .doc(acctRef)
+                    .snapshots(),
+            builder: (context, acctSnap) {
+              final acct = acctSnap.data?.data();
+              final received = (acct?['totalReceived'] as num?) ?? (primary?['balance'] as num?) ?? 0;
+              final withdrawn = (acct?['totalWithdrawn'] as num?) ?? 0;
+              final net = received - withdrawn;
+              final available = net < 0 ? 0.0 : net.toDouble();
+              final todayEarnings = _todayInterest(data?['ledger']);
+              final rate = data?['interestRate'];
+              final rateText = rate is num
+                  ? '${rate.toStringAsFixed(1)}%'
+                  : (rate is String && rate.trim().isNotEmpty ? rate.trim() : '—');
+
+              return Container(
+                padding: const EdgeInsets.all(14),
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  color: AppColors.primarySoft,
+                  border: Border.all(color: AppColors.primaryLight, width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text("Finance Summary", style: AppTextStyles.titleSmall(color: AppColors.primaryDark)),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(child: _tile("Interest Rate", rateText)),
+                        Container(width: 1, height: 32, color: AppColors.primaryLight),
+                        Expanded(child: _tile("Today's Earnings", _money(todayEarnings))),
+                        Container(width: 1, height: 32, color: AppColors.primaryLight),
+                        Expanded(child: _tile("Withdrawal Balance", _money(available))),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  static String _money(num value) => NumberFormat.currency(
+        locale: 'en_NG',
+        symbol: '₦',
+        decimalDigits: 2,
+      ).format(value);
+
+  static double _todayInterest(dynamic ledger) {
+    if (ledger is! List) return 0;
+    final now = DateTime.now();
+    double sum = 0;
+    for (final entry in ledger) {
+      if (entry is! Map) continue;
+      final display = (entry['transactionTypeDisplay'] ?? '').toString().toLowerCase();
+      if (!display.contains('interest')) continue;
+      final type = (entry['transactionType'] ?? '').toString().toLowerCase();
+      if (type == 'debit') continue;
+      final raw = entry['recordedAt'] ?? entry['createdAt'];
+      DateTime? date;
+      if (raw is Timestamp) date = raw.toDate();
+      if (raw is DateTime) date = raw;
+      if (date == null) continue;
+      if (date.year != now.year || date.month != now.month || date.day != now.day) continue;
+      sum += (entry['amount'] as num?)?.toDouble() ?? 0;
+    }
+    return sum;
+  }
+
+  static Widget _tile(String label, String value) {
     return Column(
       children: [
         Text(label, style: AppTextStyles.caption(color: AppColors.accent), textAlign: TextAlign.center),

@@ -1,4 +1,6 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../service/user_repository.dart';
 import '../../theme/app_theme.dart';
 
 class ManageRatesPage extends StatefulWidget {
@@ -51,6 +53,107 @@ class _ManageRatesPageState extends State<ManageRatesPage> {
 
   double minTransaction = 100;
   double maxTransaction = 500000;
+
+  bool _loadingSettings = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  double? _asDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value);
+    return null;
+  }
+
+  void _applyRateMap(Map<String, double> target, dynamic raw) {
+    if (raw is! Map) return;
+    for (final entry in target.entries.toList()) {
+      final parsed = _asDouble(raw[entry.key]);
+      if (parsed != null) target[entry.key] = parsed;
+    }
+  }
+
+  Future<void> _loadSettings() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      if (mounted) setState(() => _loadingSettings = false);
+      return;
+    }
+    try {
+      final snap = await UserRepository.instance.getUser(uid);
+      final settings = snap.data()?['rateSettings'];
+      if (settings is Map && mounted) {
+        setState(() {
+          _applyRateMap(airtimeRates, settings['airtimeRates']);
+          final rawDataRates = settings['dataRates'];
+          if (rawDataRates is Map) {
+            rawDataRates.forEach((network, value) {
+              final target = dataRates[network.toString()];
+              if (target != null) _applyRateMap(target, value);
+            });
+          }
+          _applyRateMap(cableTvRates, settings['cableTvRates']);
+          _applyRateMap(electricityRates, settings['electricityRates']);
+          final rawToggles = settings['serviceToggles'];
+          if (rawToggles is Map) {
+            for (final entry in serviceToggles.entries.toList()) {
+              final value = rawToggles[entry.key];
+              if (value is bool) serviceToggles[entry.key] = value;
+            }
+          }
+          minTransaction = _asDouble(settings['minTransaction']) ?? minTransaction;
+          maxTransaction = _asDouble(settings['maxTransaction']) ?? maxTransaction;
+          if (maxTransaction <= minTransaction) maxTransaction = minTransaction + 1;
+        });
+      }
+    } catch (e) {
+      debugPrint('[ManageRates] load failed: $e');
+    } finally {
+      if (mounted) setState(() => _loadingSettings = false);
+    }
+  }
+
+  Map<String, dynamic> _settingsToMap() {
+    return {
+      'airtimeRates': Map<String, double>.from(airtimeRates),
+      'dataRates': dataRates.map((network, values) => MapEntry(network, Map<String, double>.from(values))),
+      'cableTvRates': Map<String, double>.from(cableTvRates),
+      'electricityRates': Map<String, double>.from(electricityRates),
+      'serviceToggles': Map<String, bool>.from(serviceToggles),
+      'minTransaction': minTransaction,
+      'maxTransaction': maxTransaction,
+    };
+  }
+
+  Future<void> _saveAll() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sign in to save your rates.'), backgroundColor: AppColors.error),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await UserRepository.instance.updateProfile(uid, {'rateSettings': _settingsToMap()});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Rates saved successfully'), backgroundColor: AppColors.primary),
+      );
+    } catch (e) {
+      debugPrint('[ManageRates] save failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Couldn't save your rates. Please try again."), backgroundColor: AppColors.error),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   void _editRateDialog({
     required String title,
@@ -106,11 +209,22 @@ class _ManageRatesPageState extends State<ManageRatesPage> {
                 Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
                 TextButton(
                   onPressed: () {
-                    final newValue = double.tryParse(controller.text);
-                    if (newValue != null) {
-                      onSave(newValue);
-                      Navigator.pop(context);
+                    final newValue = double.tryParse(controller.text.trim());
+                    if (newValue == null ||
+                        (min != null && newValue < min) ||
+                        (max != null && newValue > max)) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Enter a value between ${min ?? 0} and ${max ?? '∞'}${suffix ?? ''}.',
+                          ),
+                          backgroundColor: AppColors.error,
+                        ),
+                      );
+                      return;
                     }
+                    onSave(newValue);
+                    Navigator.pop(context);
                   },
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 14),
@@ -235,8 +349,17 @@ class _ManageRatesPageState extends State<ManageRatesPage> {
                 Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
                 TextButton(
                   onPressed: () {
-                    final minVal = double.tryParse(minCtrl.text) ?? 100;
-                    final maxVal = double.tryParse(maxCtrl.text) ?? 500000;
+                    final minVal = double.tryParse(minCtrl.text.trim());
+                    final maxVal = double.tryParse(maxCtrl.text.trim());
+                    if (minVal == null || maxVal == null || minVal < 0 || maxVal <= minVal) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Enter a valid range: minimum must be below maximum.'),
+                          backgroundColor: AppColors.error,
+                        ),
+                      );
+                      return;
+                    }
                     setState(() {
                       minTransaction = minVal;
                       maxTransaction = maxVal;
@@ -283,7 +406,9 @@ class _ManageRatesPageState extends State<ManageRatesPage> {
           onPressed: () => Navigator.pop(context),
         ),
       ),
-      body: SingleChildScrollView(
+      body: _loadingSettings
+          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+          : SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -352,18 +477,20 @@ class _ManageRatesPageState extends State<ManageRatesPage> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text("Rates saved successfully"), backgroundColor: AppColors.primary),
-                  );
-                },
+                onPressed: _saving ? null : _saveAll,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   elevation: 0,
                 ),
-                child: Text("Save All Changes", style: AppTextStyles.label(color: Colors.white)),
+                child: _saving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Text("Save All Changes", style: AppTextStyles.label(color: Colors.white)),
               ),
             ),
             const SizedBox(height: 40),

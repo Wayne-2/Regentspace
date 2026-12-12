@@ -17,6 +17,7 @@ import '../../service/monnify_service.dart';
 import '../../service/monnify_config.dart';
 import '../../service/build_tracker.dart';
 import '../../components/notificationpage.dart';
+import '../../components/newuserpage.dart';
 import '../../components/shareinvite.dart';
 import '../../pages/finances/all_recent_activity.dart';
 import 'newusertab.dart';
@@ -96,11 +97,6 @@ class _DashboardState extends State<Dashboard> {
     );
   }
 
-  void _copyText(String text, String label) {
-    Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$label copied'), backgroundColor: const Color(0xFF740690), duration: const Duration(seconds: 1)));
-  }
-
   @override
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -176,8 +172,8 @@ class _DashboardState extends State<Dashboard> {
                                   Text('Setting up...', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: Color.fromARGB(219, 25, 27, 35))),
                                   const SizedBox(width: 6),
                                   Shimmer.fromColors(
-                                    baseColor: const Color(0xFF740690).withOpacity(0.3),
-                                    highlightColor: const Color(0xFF740690).withOpacity(0.1),
+                                    baseColor: const Color(0xFF740690).withValues(alpha: 0.3),
+                                    highlightColor: const Color(0xFF740690).withValues(alpha: 0.1),
                                     child: Container(
                                       width: 8,
                                       height: 8,
@@ -502,6 +498,8 @@ class _DashboardState extends State<Dashboard> {
               const SizedBox(height: 16),
               // ── Build result banner ──
               _BuildResultBanner(),
+              // ── Publish to Play Store (shown once a build completes) ──
+              const _PlayStoreUploadBanner(),
               const SizedBox(height: 16),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -511,11 +509,9 @@ class _DashboardState extends State<Dashboard> {
                     children: [
                       const Text("New Users", style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color.fromARGB(255, 78, 6, 102))),
                       GestureDetector(
-                        onTap: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Full user list coming soon'), backgroundColor: Color(0xFF740690)),
-                          );
-                        },
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => NewUsersPage(uid: uid)),
+                        ),
                         child: const Text("View all", style: TextStyle(fontSize: 12, color: Color.fromARGB(255, 78, 6, 102), fontWeight: FontWeight.w600)),
                       ),
                     ],
@@ -531,25 +527,6 @@ class _DashboardState extends State<Dashboard> {
       ),
     ),
         ),
-    );
-  }
-
-  Widget _iconButton(IconData icon, Color color) {
-    return Container(
-      width: 34,
-      height: 34,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: const Color.fromARGB(44, 158, 158, 158),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Icon(icon, size: 18, color: color),
     );
   }
 }
@@ -597,7 +574,7 @@ class _VerificationBannerState extends State<_VerificationBanner> {
           decoration: BoxDecoration(
             color: !isVerified ? const Color(0xFFFFF3E0) : const Color(0xFFF3E5F5),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: color.withOpacity(0.25)),
+            border: Border.all(color: color.withValues(alpha: 0.25)),
           ),
           child: Row(
             children: [
@@ -613,7 +590,7 @@ class _VerificationBannerState extends State<_VerificationBanner> {
                   children: [
                     Text(title, style: TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w700, fontSize: 12.5, color: !isVerified ? const Color(0xFFE65100) : const Color(0xFF2E0342))),
                     const SizedBox(height: 2),
-                    Text(subtitle, style: TextStyle(fontFamily: 'DMSans', fontSize: 11, color: Colors.black.withOpacity(0.6))),
+                    Text(subtitle, style: TextStyle(fontFamily: 'DMSans', fontSize: 11, color: Colors.black.withValues(alpha: 0.6))),
                   ],
                 ),
               ),
@@ -624,14 +601,15 @@ class _VerificationBannerState extends State<_VerificationBanner> {
                   onTap: _sending
                       ? null
                       : () async {
+                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _sending = true);
                           try {
                             await AuthService().sendEmailVerification();
                             if (!mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Verification email sent to $email'), backgroundColor: const Color(0xFF740690)));
+                            messenger.showSnackBar(SnackBar(content: Text('Verification email sent to $email'), backgroundColor: const Color(0xFF740690)));
                           } catch (e) {
                             if (!mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Resend failed: $e'), backgroundColor: const Color(0xFF740690)));
+                            messenger.showSnackBar(SnackBar(content: Text('Resend failed: $e'), backgroundColor: const Color(0xFF740690)));
                           } finally {
                             if (mounted) setState(() => _sending = false);
                           }
@@ -643,16 +621,18 @@ class _VerificationBannerState extends State<_VerificationBanner> {
                   onTap: _checking
                       ? null
                       : () async {
+                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _checking = true);
                           try {
                             final v = await AuthService().reloadAndCheckVerified();
                             if (!mounted) return;
                             if (v) {
                               try { await UserRepository.instance.touchLogin(FirebaseAuth.instance.currentUser!); } catch (_) {}
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Email verified ✓'), backgroundColor: Color(0xFF740690)));
+                              if (!mounted) return;
+                              messenger.showSnackBar(const SnackBar(content: Text('Email verified ✓'), backgroundColor: Color(0xFF740690)));
                               setState(() {});
                             } else {
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Not verified yet — check inbox/spam'), backgroundColor: Color(0xFF740690)));
+                              messenger.showSnackBar(const SnackBar(content: Text('Not verified yet — check inbox/spam'), backgroundColor: Color(0xFF740690)));
                             }
                           } finally {
                             if (mounted) setState(() => _checking = false);
@@ -879,7 +859,6 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                               final primary = userData?['primaryVirtualAccount'] as Map<String, dynamic>?;
                               final bankName = (primary?['bankName'] as String?)?.trim();
                               final acctNo = (primary?['accountNumber'] as String?)?.trim();
-                              final acctRef = (primary?['accountReference'] as String?)?.trim();
                               final acctName = (primary?['accountName'] as String?)?.trim() ?? (userData?['username'] as String?) ?? '—';
                               final hasAccount = bankName != null && bankName.isNotEmpty && acctNo != null && acctNo.isNotEmpty;
                               if (!hasAccount) {
@@ -1276,7 +1255,7 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: borderColor.withOpacity(0.3)),
+            border: Border.all(color: borderColor.withValues(alpha: 0.3)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1287,7 +1266,7 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
                     width: 38,
                     height: 38,
                     decoration: BoxDecoration(
-                      color: borderColor.withOpacity(0.12),
+                      color: borderColor.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: isBuilding
@@ -1308,10 +1287,10 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
                       children: [
                         Text(title, style: TextStyle(fontFamily: 'DMSans', fontSize: 13, fontWeight: FontWeight.w700, color: borderColor)),
                         const SizedBox(height: 2),
-                        Text(subtitle, style: TextStyle(fontFamily: 'DMSans', fontSize: 11, color: Colors.black.withOpacity(0.55)), maxLines: 2, overflow: TextOverflow.ellipsis),
+                        Text(subtitle, style: TextStyle(fontFamily: 'DMSans', fontSize: 11, color: Colors.black.withValues(alpha: 0.55)), maxLines: 2, overflow: TextOverflow.ellipsis),
                         if (sizeText.isNotEmpty) ...[
                           const SizedBox(height: 2),
-                          Text(sizeText, style: TextStyle(fontFamily: 'DMSans', fontSize: 10, color: Colors.black.withOpacity(0.4))),
+                          Text(sizeText, style: TextStyle(fontFamily: 'DMSans', fontSize: 10, color: Colors.black.withValues(alpha: 0.4))),
                         ],
                       ],
                     ),
@@ -1323,9 +1302,9 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFC62828).withOpacity(0.1),
+                          color: const Color(0xFFC62828).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFFC62828).withOpacity(0.3)),
+                          border: Border.all(color: const Color(0xFFC62828).withValues(alpha: 0.3)),
                         ),
                         child: const Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1369,10 +1348,10 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
                       child: Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.05),
+                          color: Colors.black.withValues(alpha: 0.05),
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Icon(Icons.close_rounded, size: 16, color: Colors.black.withOpacity(0.4)),
+                        child: Icon(Icons.close_rounded, size: 16, color: Colors.black.withValues(alpha: 0.4)),
                       ),
                     ),
                   ],
@@ -1385,7 +1364,7 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFC62828).withOpacity(0.06),
+                    color: const Color(0xFFC62828).withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
@@ -1508,6 +1487,744 @@ class _UserListForGeneratedApp extends StatelessWidget {
           },
         );
       },
+    );
+  }
+}
+
+// ================================================================
+// PUBLISH TO PLAY STORE
+// ================================================================
+
+/// Shown once the latest build has completed. Lets the creator request a
+/// managed upload to Google Play. Requests are stored on the user's own
+/// document so the Regentspace team can pick them up.
+class _PlayStoreUploadBanner extends StatelessWidget {
+  const _PlayStoreUploadBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return const SizedBox.shrink();
+
+    return ValueListenableBuilder<List<BuildInfo>>(
+      valueListenable: BuildTracker.instance.builds,
+      builder: (context, builds, _) {
+        if (builds.isEmpty) return const SizedBox.shrink();
+        final latest = builds.first;
+        if (latest.status != 'completed') return const SizedBox.shrink();
+
+        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream:
+              FirebaseFirestore.instance.collection('users').doc(uid).snapshots(),
+          builder: (context, snap) {
+            final data = snap.data?.data();
+            final stored = data?['playstoreRequests'];
+            final requests = <String, dynamic>{
+              if (stored is Map)
+                for (final e in stored.entries) e.key.toString(): e.value,
+            };
+            final raw = requests[latest.appId];
+            final request = raw is Map
+                ? <String, dynamic>{
+                    for (final e in raw.entries) e.key.toString(): e.value,
+                  }
+                : null;
+            return Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: _PlayStoreBannerCard(buildInfo: latest, request: request),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _PlayStoreBannerCard extends StatelessWidget {
+  final BuildInfo buildInfo;
+  final Map<String, dynamic>? request;
+  const _PlayStoreBannerCard({required this.buildInfo, this.request});
+
+  bool get _requested => request != null;
+  String get _packageName => 'com.regent.${buildInfo.appId}';
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF5A0078), Color(0xFF9C27B0)],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF6C0090).withValues(alpha: 0.28),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: Stack(
+          children: [
+            Positioned(right: -36, top: -46, child: _circle(130, 0.08)),
+            Positioned(right: 46, bottom: -72, child: _circle(150, 0.06)),
+            Positioned(
+              right: 6,
+              top: 4,
+              child: Transform.rotate(
+                angle: -0.12,
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 96,
+                  color: Colors.white.withValues(alpha: 0.05),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Center(
+                          child: Icon(
+                            Icons.shop_rounded,
+                            size: 24,
+                            color: Color(0xFF6C0090),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Publish to Play Store',
+                              style: TextStyle(
+                                fontFamily: 'DMSans',
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${buildInfo.appName} • v1.0.0',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: 'DMSans',
+                                fontSize: 11.5,
+                                color: Colors.white.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          _requested ? 'IN REVIEW' : 'APP READY',
+                          style: const TextStyle(
+                            fontFamily: 'DMSans',
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  if (!_requested)
+                    ..._buildCallToAction(context)
+                  else
+                    ..._buildRequested(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildCallToAction(BuildContext context) {
+    return [
+      Text(
+        'Your app is built and ready. Let the Regentspace team sign, list and upload it to Google Play on your behalf.',
+        style: TextStyle(
+          fontFamily: 'DMSans',
+          fontSize: 11.5,
+          height: 1.4,
+          color: Colors.white.withValues(alpha: 0.82),
+        ),
+      ),
+      const SizedBox(height: 14),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: const [
+          _StoreChip('App signing'),
+          _StoreChip('Store listing'),
+          _StoreChip('Upload & review'),
+        ],
+      ),
+      const SizedBox(height: 16),
+      Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: () => _openRequestSheet(context),
+              child: Container(
+                height: 46,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.cloud_upload_rounded,
+                        size: 18, color: Color(0xFF6C0090)),
+                    SizedBox(width: 8),
+                    Text(
+                      'Request Upload',
+                      style: TextStyle(
+                        fontFamily: 'DMSans',
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF6C0090),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          _StoreIconButton(
+            icon: Icons.support_agent_rounded,
+            onTap: () => launchUrl(
+              Uri.parse('https://regentspace.com/support'),
+              mode: LaunchMode.externalApplication,
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      GestureDetector(
+        onTap: () => launchUrl(
+          Uri.parse(
+              'https://support.google.com/googleplay/android-developer/answer/9859152'),
+          mode: LaunchMode.externalApplication,
+        ),
+        child: Text(
+          'Prefer to upload it yourself? See the Play Console guide →',
+          style: TextStyle(
+            fontFamily: 'DMSans',
+            fontSize: 10,
+            fontWeight: FontWeight.w500,
+            color: Colors.white.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildRequested() {
+    final email = (request?['contactEmail'] ?? 'your email').toString();
+    return [
+      Text(
+        'We received your request for ${buildInfo.appName}. Our team will contact $email and submit it to Google Play.',
+        style: TextStyle(
+          fontFamily: 'DMSans',
+          fontSize: 11.5,
+          height: 1.4,
+          color: Colors.white.withValues(alpha: 0.82),
+        ),
+      ),
+      const SizedBox(height: 14),
+      Row(
+        children: [
+          Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: const Color(0xFF34D399).withValues(alpha: 0.2),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.check_rounded,
+                size: 15, color: Color(0xFF6EE7B7)),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Request pending review',
+              style: TextStyle(
+                fontFamily: 'DMSans',
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      GestureDetector(
+        onTap: () => launchUrl(
+          Uri.parse('https://regentspace.com/support'),
+          mode: LaunchMode.externalApplication,
+        ),
+        child: Container(
+          height: 42,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.4)),
+          ),
+          child: const Center(
+            child: Text(
+              'Contact support',
+              style: TextStyle(
+                fontFamily: 'DMSans',
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  Widget _circle(double size, double alpha) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white.withValues(alpha: alpha),
+      ),
+    );
+  }
+
+  void _openRequestSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _PlayStoreRequestSheet(
+        build: buildInfo,
+        packageName: _packageName,
+      ),
+    );
+  }
+}
+
+class _StoreChip extends StatelessWidget {
+  final String label;
+  const _StoreChip(this.label);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.check_rounded, size: 12, color: Colors.white),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              fontFamily: 'DMSans',
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StoreIconButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+  const _StoreIconButton({required this.icon, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 46,
+        height: 46,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(icon, size: 20, color: Colors.white),
+      ),
+    );
+  }
+}
+
+class _PlayStoreRequestSheet extends StatefulWidget {
+  final BuildInfo build;
+  final String packageName;
+  const _PlayStoreRequestSheet({
+    required this.build,
+    required this.packageName,
+  });
+
+  @override
+  State<_PlayStoreRequestSheet> createState() => _PlayStoreRequestSheetState();
+}
+
+class _PlayStoreRequestSheetState extends State<_PlayStoreRequestSheet> {
+  late final TextEditingController _email;
+  final _notes = TextEditingController();
+  bool _hasDeveloperAccount = false;
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _email = TextEditingController(
+        text: FirebaseAuth.instance.currentUser?.email ?? '');
+  }
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final email = _email.text.trim();
+    if (!RegExp(r'^[\w.+-]+@[\w-]+\.[\w.-]+$').hasMatch(email)) {
+      setState(() => _error = 'Enter a valid contact email');
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) throw Exception('not signed in');
+      await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
+        'playstoreRequests.${widget.build.appId}': {
+          'appId': widget.build.appId,
+          'appName': widget.build.appName,
+          'packageName': widget.packageName,
+          'buildId': widget.build.buildId,
+          'downloadUrl': widget.build.downloadUrl,
+          'contactEmail': email,
+          'releaseNotes': _notes.text.trim(),
+          'hasDeveloperAccount': _hasDeveloperAccount,
+          'status': 'pending',
+          'requestedAt': FieldValue.serverTimestamp(),
+        },
+      }, SetOptions(merge: true));
+      if (!mounted) return;
+      Navigator.pop(context);
+      messenger.showSnackBar(
+        SnackBar(
+          content:
+              Text('Play Store upload requested for ${widget.build.appName}'),
+          backgroundColor: const Color(0xFF00875A),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not send your request. Please try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE0E0E0),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF3E5F5),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.shop_rounded,
+                        color: Color(0xFF6C0090)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Request Play Store Upload',
+                          style: TextStyle(
+                            fontFamily: 'DMSans',
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1A1A1E),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${widget.build.appName} • ${widget.packageName}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'DMSans',
+                            fontSize: 11,
+                            color: Color(0xFF8A8A94),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => Navigator.pop(context),
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF5F5F7),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.close_rounded,
+                          size: 18, color: Color(0xFF8A8A94)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Contact email',
+                style: TextStyle(
+                  fontFamily: 'DMSans',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF5A5A64),
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                style: const TextStyle(fontFamily: 'DMSans', fontSize: 13),
+                decoration: _inputDecoration('you@example.com'),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Release notes (optional)',
+                style: TextStyle(
+                  fontFamily: 'DMSans',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF5A5A64),
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _notes,
+                minLines: 3,
+                maxLines: 5,
+                style: const TextStyle(fontFamily: 'DMSans', fontSize: 13),
+                decoration: _inputDecoration("What's new in this version?"),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: const Color(0xFF6C0090),
+                value: _hasDeveloperAccount,
+                onChanged: (v) => setState(() => _hasDeveloperAccount = v),
+                title: const Text(
+                  'I have a Google Play Developer account',
+                  style: TextStyle(
+                    fontFamily: 'DMSans',
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF1A1A1E),
+                  ),
+                ),
+                subtitle: const Text(
+                  'Leave off and we can publish under Regentspace.',
+                  style: TextStyle(
+                    fontFamily: 'DMSans',
+                    fontSize: 11,
+                    color: Color(0xFF8A8A94),
+                  ),
+                ),
+              ),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFAF5FF),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded,
+                        size: 16, color: Color(0xFF6C0090)),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Our team handles signing and submission. Play Store review usually takes 1–3 days.',
+                        style: TextStyle(
+                          fontFamily: 'DMSans',
+                          fontSize: 11,
+                          height: 1.35,
+                          color: Color(0xFF5A5A64),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: const TextStyle(
+                    fontFamily: 'DMSans',
+                    fontSize: 11.5,
+                    color: Color(0xFFC62828),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              GestureDetector(
+                onTap: _loading ? null : _submit,
+                child: Container(
+                  height: 50,
+                  decoration: BoxDecoration(
+                    color: _loading
+                        ? const Color(0xFFB98BC9)
+                        : const Color(0xFF6C0090),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Center(
+                    child: _loading
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.cloud_upload_rounded,
+                                  size: 18, color: Colors.white),
+                              SizedBox(width: 8),
+                              Text(
+                                'Submit Request',
+                                style: TextStyle(
+                                  fontFamily: 'DMSans',
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  InputDecoration _inputDecoration(String hint) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: const TextStyle(
+        fontFamily: 'DMSans',
+        fontSize: 12.5,
+        color: Color(0xFFC0C0C0),
+      ),
+      filled: true,
+      fillColor: const Color(0xFFF7F7F7),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFE0E0E0)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFE0E0E0)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFF6C0090), width: 1.5),
+      ),
     );
   }
 }

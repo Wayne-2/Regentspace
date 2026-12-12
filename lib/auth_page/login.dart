@@ -134,6 +134,7 @@ class _LoginpageState extends State<Loginpage> {
         return;
       }
 
+      if (!mounted) return;
       _showMessage("Login successful!");
       Navigator.pushReplacement(
         context,
@@ -142,17 +143,11 @@ class _LoginpageState extends State<Loginpage> {
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      String msg = e.message ?? "Login failed";
-      if (e.code == 'user-not-found' || e.code == 'wrong-password' || e.code == 'invalid-credential') {
-        msg = "Invalid email or password";
-      } else if (e.code == 'user-disabled') {
-        msg = "Account disabled";
-      }
-      _showMessage(msg);
+      _showMessage(friendlyAuthMessage(e));
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      _showMessage("Login failed: $e");
+      _showMessage(friendlyAuthMessage(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -193,12 +188,12 @@ class _LoginpageState extends State<Loginpage> {
         debugPrint('Firestore save failed (google login): $e');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Profile save failed: $e', style: const TextStyle(fontFamily: 'DMSans', fontSize: 12)), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 5)),
+            SnackBar(content: const Text("We couldn't finish setting up your profile. Please try again.", style: TextStyle(fontFamily: 'DMSans', fontSize: 12)), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 5)),
           );
         }
       }
       final fcmToken = await MessagingService().getToken();
-      if (kDebugMode) debugPrint('Google FCM token: $fcmToken');
+      if (kDebugMode) debugPrint('Google FCM token available: ${fcmToken != null && fcmToken.isNotEmpty}');
       if (fcmToken != null && cred.user != null) {
         await UserRepository.instance.saveFcmToken(uid: cred.user!.uid, token: fcmToken);
       }
@@ -242,20 +237,19 @@ class _LoginpageState extends State<Loginpage> {
         );
         return;
       }
+      if (!mounted) return;
       _showMessage('Google sign-in successful!');
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      if (e.code == 'account-exists-with-different-credential') {
-        _showMessage('Account exists with email/password. Please sign in with email or link Google in profile.');
-      } else if (e.code != 'cancelled') {
-        _showMessage(e.message ?? 'Google sign-in failed');
+      if (e.code != 'cancelled') {
+        _showMessage(friendlyAuthMessage(e));
       }
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      _showMessage('Google sign-in failed: $e');
+      _showMessage(friendlyAuthMessage(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -298,26 +292,32 @@ class _LoginpageState extends State<Loginpage> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 28),
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: 28),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: const Color.fromRGBO(108, 0, 144, 1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.arrow_back,
-                          color: Colors.white,
-                          size: 20,
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => Navigator.maybePop(context),
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: const Color.fromRGBO(108, 0, 144, 1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Center(
+                          child: Icon(
+                            Icons.arrow_back,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                         ),
                       ),
                     ),
@@ -351,6 +351,9 @@ class _LoginpageState extends State<Loginpage> {
                   suffixicon: '',
                   obscuretext: false,
                   controller: _emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.email],
                 ),
                 const SizedBox(height: 12),
                 InputAreaForPassword(
@@ -358,6 +361,9 @@ class _LoginpageState extends State<Loginpage> {
                   label: 'Password',
                   placeholder: 'Enter your password',
                   controller: _passwordController,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.password],
+                  onSubmitted: (_) => _loginUser(),
                 ),
                 const SizedBox(height: 16),
                 GestureDetector(
@@ -369,7 +375,11 @@ class _LoginpageState extends State<Loginpage> {
                   onTap: () {
                     Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const ForgotPasswordPage()),
+                      MaterialPageRoute(
+                        builder: (_) => ForgotPasswordPage(
+                          initialEmail: _emailController.text.trim(),
+                        ),
+                      ),
                     );
                   },
                   child: Row(
@@ -434,7 +444,9 @@ class _LoginpageState extends State<Loginpage> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 24),
               ],
+              ),
             ),
           ),
         ],

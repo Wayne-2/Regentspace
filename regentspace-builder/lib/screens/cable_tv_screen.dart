@@ -103,6 +103,7 @@ class _CableTvScreenState extends State<CableTvScreen> {
       final status = transactions['status'] ?? 'unknown';
       if (mounted) {
         await AppNotifications.cableTvPurchased(provider: _selectedProvider!.toUpperCase());
+        if (!mounted) return;
         final msg = status == 'delivered' ? 'Cable TV subscription successful' : 'Cable TV subscription pending';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(msg),
@@ -156,7 +157,7 @@ class _CableTvScreenState extends State<CableTvScreen> {
                     width: 72,
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
-                      color: selected ? (p['color'] as Color).withOpacity(0.15) : Colors.white,
+                      color: selected ? (p['color'] as Color).withValues(alpha: 0.15) : Colors.white,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: selected ? (p['color'] as Color) : const Color(0xFFE0E0E0),

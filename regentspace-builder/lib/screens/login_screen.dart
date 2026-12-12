@@ -5,6 +5,7 @@ import '../config/build_config.dart';
 import '../service/auth_service.dart';
 import '../service/user_repository.dart';
 import 'signup_screen.dart';
+import 'forgot_password_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -93,9 +94,19 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerRight,
-                child: Text(config.getText('login_forgot', fallback: 'Forgot password?'),
-                  style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w500,
-                    color: config.getElementColor('login_forgot', fallback: const Color(0xFFB0B0B0)))),
+                child: GestureDetector(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ForgotPasswordScreen(
+                        initialEmail: _emailCtrl.text.trim(),
+                      ),
+                    ),
+                  ),
+                  child: Text(config.getText('login_forgot', fallback: 'Forgot password?'),
+                    style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w500,
+                      color: config.getElementColor('login_forgot', fallback: const Color(0xFFB0B0B0)))),
+                ),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 12),

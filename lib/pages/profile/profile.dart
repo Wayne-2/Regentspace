@@ -1,11 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../../service/user_repository.dart';
 import '../../service/auth_service.dart';
+import '../../service/build_tracker.dart';
+import '../../service/notification_store.dart';
 import '../../auth_page/login.dart';
 import '../../components/notificationpage.dart';
 import 'personal_info_page.dart';
@@ -244,18 +247,30 @@ class ProfilePage extends StatelessWidget {
               const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
               TextButton(
                 onPressed: () async {
+                  final nav = Navigator.of(context);
                   Navigator.pop(context);
-                  // Clear all Hive boxes (user-specific cached data)
+                  // Reset in-memory user-specific singletons FIRST — these hold
+                  // build/APK and notification data and would otherwise leak to
+                  // the next account signed in on this device.
+                  try { await BuildTracker.instance.reset(); } catch (_) {}
+                  NotificationStore.stopFirestoreListener();
+                  NotificationStore.clear();
+                  // Clear user-specific Hive caches
                   for (final name in ['canva_progress', 'builds', 'notifications']) {
-                    await Hive.box(name).clear();
+                    try { await Hive.box(name).clear(); } catch (_) {}
                   }
+                  // Sign out of the main (regentspace) Firebase project
                   await AuthService().signOutGoogle();
-                  if (context.mounted) {
-                    Navigator.of(context).pushAndRemoveUntil(
-                      MaterialPageRoute(builder: (_) => const Loginpage()),
-                      (_) => false,
-                    );
-                  }
+                  // Also sign out of the secondary builder project so a
+                  // different account never inherits the previous builder session.
+                  try {
+                    final builderAuth = FirebaseAuth.instanceFor(app: Firebase.app('regentspace-builder'));
+                    await builderAuth.signOut();
+                  } catch (_) {}
+                  nav.pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const Loginpage()),
+                    (_) => false,
+                  );
                 },
                 style: TextButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 14),

@@ -7,6 +7,8 @@
 // - MONNIFY_SECRET_KEY  
 // - MONNIFY_CONTRACT_CODE
 // - MONNIFY_BASE_URL
+// - MONNIFY_MERCHANT_BVN (optional: merchant KYC BVN attached to reserved-account creation)
+// - MONNIFY_MERCHANT_NIN (optional: merchant KYC NIN attached only if configured)
 // - MONNIFY_WEBHOOK_KEY (optional, for webhook verification)
 
 import { handle } from "bun";
@@ -53,12 +55,106 @@ async function getToken(baseUrl: string, apiKey: string, secretKey: string): Pro
 }
 
 // -------------------------------------------------------
+// Firebase Auth — callable endpoints must not be anonymous.
+// The app sends a Firebase ID token; verify it against Google's public keys
+// and the configured project before using any Monnify credentials.
+// -------------------------------------------------------
+let cachedJwks: any[] | undefined;
+let cachedJwksExpiresAt = 0;
+
+function base64UrlToBytes(value: string): Uint8Array {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+  const binary = atob(padded);
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+function decodeBase64UrlJson(value: string): any {
+  return JSON.parse(new TextDecoder().decode(base64UrlToBytes(value)));
+}
+
+function getHeader(req: any, name: string): string {
+  const lower = name.toLowerCase();
+  try {
+    if (typeof req?.header === "function") {
+      const value = req.header(lower) ?? req.header(name);
+      if (value) return String(value);
+    }
+  } catch {}
+  const headers = req?.headers;
+  try {
+    if (typeof headers?.get === "function") {
+      return String(headers.get(name) ?? headers.get(lower) ?? "");
+    }
+  } catch {}
+  if (headers && typeof headers === "object") {
+    return String(headers[name] ?? headers[lower] ?? "");
+  }
+  return "";
+}
+
+async function getGoogleJwks(): Promise<any[]> {
+  if (cachedJwks && Date.now() < cachedJwksExpiresAt) return cachedJwks;
+  const res = await fetch(
+    "https://www.googleapis.com/service_accounts/v1/jwk/" +
+      encodeURIComponent("securetoken@system.gserviceaccount.com"),
+  );
+  if (!res.ok) throw new Error("Could not load Firebase signing keys");
+  const data: any = await res.json();
+  cachedJwks = Array.isArray(data.keys) ? data.keys : [];
+  const match = /max-age=(\d+)/i.exec(res.headers.get("cache-control") ?? "");
+  const maxAge = match ? Number(match[1]) : 3600;
+  cachedJwksExpiresAt = Date.now() + Math.max(maxAge, 60) * 1000;
+  return cachedJwks;
+}
+
+async function requireFirebaseAuth(req: any): Promise<string> {
+  const authorization = getHeader(req, "authorization");
+  if (!authorization.startsWith("Bearer ")) throw new Error("Unauthenticated");
+  const token = authorization.slice("Bearer ".length).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Invalid authentication token");
+
+  const header = decodeBase64UrlJson(parts[0]);
+  const payload = decodeBase64UrlJson(parts[1]);
+  const projectId = import.meta.env.FIREBASE_PROJECT_ID || "regentsspace";
+  const now = Math.floor(Date.now() / 1000);
+  if (header.alg !== "RS256" || typeof header.kid !== "string") {
+    throw new Error("Invalid authentication token");
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}` || payload.aud !== projectId) {
+    throw new Error("Invalid authentication token");
+  }
+  if (!payload.sub || !payload.exp || payload.exp <= now || payload.iat > now + 300) {
+    throw new Error("Invalid authentication token");
+  }
+
+  const keys = await getGoogleJwks();
+  const jwk = keys.find((key) => key.kid === header.kid && key.kty === "RSA");
+  if (!jwk) throw new Error("Invalid authentication token");
+  const cryptoKey = await (globalThis.crypto as any).subtle.importKey(
+    "jwk",
+    { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", use: "sig" },
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  const valid = await (globalThis.crypto as any).subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    cryptoKey,
+    base64UrlToBytes(parts[2]),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  if (!valid) throw new Error("Invalid authentication token");
+  return String(payload.sub);
+}
+
+// -------------------------------------------------------
 // 1) monnifyCreateReservedAccount  —  onCall equivalent
 // -------------------------------------------------------
 export const monnifyCreateReservedAccount = handle(async (req) => {
-  // Railway Functions auto-auth checks are different; verify manually if needed
-  // The Dart client sends uid via req.data.uid (or rely on Firebase Auth token if you set it up)
-  
+  await requireFirebaseAuth(req);
+  // Railway Functions auto-auth checks are different; Firebase ID token verified above.
   const apiKey = import.meta.env.MONNIFY_API_KEY;
   const secretKey = import.meta.env.MONNIFY_SECRET_KEY;
   const contractCode = import.meta.env.MONNIFY_CONTRACT_CODE;
@@ -75,6 +171,20 @@ export const monnifyCreateReservedAccount = handle(async (req) => {
     ...req.data,  // all fields from Dart call
     contractCode: req.data.contractCode || contractCode,
   };
+
+  // Merchant-KYC mode: attach the merchant BVN/NIN server-side so the app
+  // never needs the end customer's BVN. When configured, the merchant values
+  // are authoritative; when unset, any client-supplied values pass through.
+  const merchantBvn = (import.meta.env.MONNIFY_MERCHANT_BVN || "").replace(/\s+/g, "");
+  const merchantNin = (import.meta.env.MONNIFY_MERCHANT_NIN || "").replace(/\s+/g, "");
+  if (merchantBvn && !/^\d{11}$/.test(merchantBvn)) {
+    throw new Error("MONNIFY_MERCHANT_BVN must be 11 digits");
+  }
+  if (merchantNin && !/^\d{11}$/.test(merchantNin)) {
+    throw new Error("MONNIFY_MERCHANT_NIN must be 11 digits");
+  }
+  if (merchantBvn) payload.bvn = merchantBvn;
+  if (merchantNin) payload.nin = merchantNin;
   
   const res = await fetch(url, {
     method: "POST",
@@ -98,6 +208,7 @@ export const monnifyCreateReservedAccount = handle(async (req) => {
 // 2) monnifyInitTransaction
 // -------------------------------------------------------
 export const monnifyInitTransaction = handle(async (req) => {
+  await requireFirebaseAuth(req);
   const apiKey = import.meta.env.MONNIFY_API_KEY;
   const secretKey = import.meta.env.MONNIFY_SECRET_KEY;
   const contractCode = import.meta.env.MONNIFY_CONTRACT_CODE;
@@ -139,6 +250,7 @@ export const monnifyInitTransaction = handle(async (req) => {
 // 3) monnifyGetBanks
 // -------------------------------------------------------
 export const monnifyGetBanks = handle(async (req) => {
+  await requireFirebaseAuth(req);
   const apiKey = import.meta.env.MONNIFY_API_KEY;
   const secretKey = import.meta.env.MONNIFY_SECRET_KEY;
   const baseUrl = import.meta.env.MONNIFY_BASE_URL;
@@ -168,6 +280,7 @@ export const monnifyGetBanks = handle(async (req) => {
 // 4) monnifyInitPayment
 // -------------------------------------------------------
 export const monnifyInitPayment = handle(async (req) => {
+  await requireFirebaseAuth(req);
   const apiKey = import.meta.env.MONNIFY_API_KEY;
   const secretKey = import.meta.env.MONNIFY_SECRET_KEY;
   const contractCode = import.meta.env.MONNIFY_CONTRACT_CODE;
@@ -207,6 +320,7 @@ export const monnifyInitPayment = handle(async (req) => {
 // 5) monnifyDisburse
 // -------------------------------------------------------
 export const monnifyDisburse = handle(async (req) => {
+  await requireFirebaseAuth(req);
   const apiKey = import.meta.env.MONNIFY_API_KEY;
   const secretKey = import.meta.env.MONNIFY_SECRET_KEY;
   const baseUrl = import.meta.env.MONNIFY_BASE_URL;
@@ -220,7 +334,7 @@ export const monnifyDisburse = handle(async (req) => {
   
   const payload = {
     amount: req.data.amount,
-    reference: req.data.reference || `REGENT_DISB_${DateTime.now().millisecondsSinceEpoch}`,
+    reference: req.data.reference || `REGENT_DISB_${Date.now()}`,
     narration: req.data.narration || 'Regentspace disbursement',
     destinationBankCode: req.data.destinationBankCode,
     destinationAccountNumber: req.data.destinationAccountNumber,
