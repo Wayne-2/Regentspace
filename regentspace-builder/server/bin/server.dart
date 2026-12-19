@@ -25,15 +25,12 @@ void main(List<String> args) async {
     exit(1);
   }
 
-  // Clean up old build artifacts on startup
-  final buildsDir = Directory(p.join(builderDir.path, 'builds'));
-  if (buildsDir.existsSync()) {
-    for (final entity in buildsDir.listSync()) {
-      entity.deleteSync(recursive: true);
-    }
-  }
-
+  // Reload builds persisted by a previous process run so completed APKs
+  // survive server restarts. (Previously every restart wiped all builds,
+  // so /status and /download returned "Build not found" for apps the
+  // client still listed as ready.)
   final builds = <String, _Build>{};
+  _loadPersistedBuilds(builderDir, builds);
 
   stdout.writeln('[Server] Builder: ${builderDir.path}');
   stdout.writeln('[Server] Listening on http://0.0.0.0:$port');
@@ -203,6 +200,30 @@ Future<void> _handleBuild(
   await request.response.close();
 }
 
+/// Load build records persisted under `builds/<id>/build.json` by a previous
+/// process run. Directories without a valid record are removed.
+void _loadPersistedBuilds(Directory builderDir, Map<String, _Build> builds) {
+  final buildsDir = Directory(p.join(builderDir.path, 'builds'));
+  if (!buildsDir.existsSync()) return;
+  for (final entity in buildsDir.listSync()) {
+    if (entity is! Directory) continue;
+    final recordFile = File(p.join(entity.path, 'build.json'));
+    if (!recordFile.existsSync()) {
+      entity.deleteSync(recursive: true);
+      continue;
+    }
+    try {
+      final record = jsonDecode(recordFile.readAsStringSync()) as Map<String, dynamic>;
+      final build = _Build.fromRecord(record, builderDir);
+      builds[build.id] = build;
+      stdout.writeln('[Server] Restored build ${build.id} (${build.phase.name})');
+    } catch (e) {
+      stderr.writeln('[Server] Discarding corrupt build record at ${entity.path}: $e');
+      entity.deleteSync(recursive: true);
+    }
+  }
+}
+
 // ─── Build Model ──────────────────────────────────────────────────
 
 enum _Phase { queued, running, completed, failed, cancelled }
@@ -214,7 +235,7 @@ class _Build {
   final String version;
   final Map<String, dynamic> json;
   final Directory builderDir;
-  final DateTime createdAt = DateTime.now();
+  final DateTime createdAt;
 
   _Phase phase = _Phase.queued;
   String? error;
@@ -229,7 +250,57 @@ class _Build {
     required this.version,
     required this.json,
     required this.builderDir,
-  });
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  factory _Build.fromRecord(Map<String, dynamic> record, Directory builderDir) {
+    final build = _Build(
+      id: record['buildId'] as String,
+      appId: record['appId'] as String? ?? 'app',
+      appName: record['appName'] as String? ?? 'App',
+      version: record['version'] as String? ?? '1.0.0',
+      json: const {},
+      builderDir: builderDir,
+      createdAt: DateTime.tryParse(record['createdAt'] as String? ?? ''),
+    );
+    build.phase = _Phase.values.byName(record['phase'] as String? ?? 'failed');
+    build.error = record['error'] as String?;
+    build.apkPath = record['apkPath'] as String?;
+    build.apkSize = record['apkSize'] as int?;
+    if (build.phase == _Phase.running || build.phase == _Phase.queued) {
+      build.phase = _Phase.failed;
+      build.error = 'Build interrupted by server restart';
+    }
+    if (build.phase == _Phase.completed &&
+        (build.apkPath == null || !File(build.apkPath!).existsSync())) {
+      build.phase = _Phase.failed;
+      build.error = 'APK file missing after server restart';
+      build.apkPath = null;
+      build.apkSize = null;
+    }
+    return build;
+  }
+
+  /// Persist this build's record so it can be restored after a restart.
+  Future<void> persist() async {
+    try {
+      final dir = Directory(p.join(builderDir.path, 'builds', id));
+      await dir.create(recursive: true);
+      await File(p.join(dir.path, 'build.json')).writeAsString(jsonEncode({
+        'buildId': id,
+        'appId': appId,
+        'appName': appName,
+        'version': version,
+        'phase': phase.name,
+        'error': error,
+        'apkPath': apkPath,
+        'apkSize': apkSize,
+        'createdAt': createdAt.toIso8601String(),
+      }));
+    } catch (e) {
+      stderr.writeln('[$id] persist failed: $e');
+    }
+  }
 
   void start() {
     phase = _Phase.running;
@@ -241,6 +312,7 @@ class _Build {
     error = 'Cancelled by user';
     _process?.kill(ProcessSignal.sigterm);
     stdout.writeln('[$id] Cancelled');
+    persist();
   }
 
   Future<void> _run() async {
@@ -271,9 +343,16 @@ class _Build {
         },
       );
 
-      // Stream stdout to server logs (build progress)
-      _process!.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
-        (line) => stdout.writeln('[$id] $line'),
+      // Stream stdout to server logs (build progress) and keep a tail
+      // buffer: build.sh merges flutter/gradle output into stdout, so the
+      // real failure (e.g. Dart compile errors) is here, not on stderr.
+      final stdoutLines = <String>[];
+      final stdoutSub = _process!.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
+        (line) {
+          stdout.writeln('[$id] $line');
+          stdoutLines.add(line);
+          if (stdoutLines.length > 400) stdoutLines.removeAt(0);
+        },
         onError: (e) => stderr.writeln('[$id] stdout error: $e'),
       );
 
@@ -289,6 +368,7 @@ class _Build {
       );
 
       final exitCode = await _process!.exitCode;
+      await stdoutSub.cancel();
       await stderrSub.cancel();
 
       if (phase == _Phase.cancelled) return;
@@ -296,8 +376,10 @@ class _Build {
       if (exitCode != 0) {
         phase = _Phase.failed;
         final err = stderrBuf.toString().trim();
-        // Extract just the useful part (skip pub get noise)
-        error = _extractError(err);
+        // Extract just the useful part (skip pub get noise). Compile and
+        // Gradle errors land on stdout (build.sh redirects 2>&1), so search
+        // the stdout tail first, then stderr.
+        error = _extractError('${stdoutLines.join('\n')}\n$err');
         stdout.writeln('[$id] FAILED (exit $exitCode)');
         stdout.writeln('[$id] Error: ${error!.substring(0, error!.length.clamp(0, 500))}');
         return;
@@ -329,25 +411,37 @@ class _Build {
       error = '$e';
       stdout.writeln('[$id] ERROR: $e');
     } finally {
+      await persist();
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     }
   }
 
-  /// Extract the meaningful error from build output, skipping pub get noise
-  String _extractError(String stderr) {
+  /// Extract the meaningful error from combined build output, skipping
+  /// pub get noise. Dart compile errors (`file:line:col: Error: …`) are the
+  /// most useful signal and are checked first.
+  String _extractError(String output) {
+    final dartErrors = output
+        .split('\n')
+        .where((line) => line.contains(': Error:'))
+        .toList();
+    if (dartErrors.isNotEmpty) {
+      final joined = dartErrors.take(6).join('\n').trim();
+      return joined.length > 4000 ? joined.substring(0, 4000) : joined;
+    }
     // Look for Gradle/build failure markers
     final markers = ['FAILURE:', 'BUILD FAILED', 'What went wrong:', 'Execution failed'];
     for (final marker in markers) {
-      final idx = stderr.lastIndexOf(marker);
+      final idx = output.lastIndexOf(marker);
       if (idx >= 0) {
-        return stderr.substring(idx).trim();
+        final slice = output.substring(idx).trim();
+        return slice.length > 4000 ? slice.substring(0, 4000) : slice;
       }
     }
     // Fallback: last 5KB
-    if (stderr.length > 5120) {
-      return '...${stderr.substring(stderr.length - 5120)}';
+    if (output.length > 5120) {
+      return '...${output.substring(output.length - 5120)}';
     }
-    return stderr;
+    return output.trim();
   }
 
   Map<String, dynamic> toJson() => {

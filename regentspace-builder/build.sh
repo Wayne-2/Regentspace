@@ -99,7 +99,9 @@ fi
 # ── [7] Resolve dependencies ──
 echo "[7/8] Resolving dependencies..."
 cd "$WORKSPACE"
-flutter pub get 2>&1 | grep -vE "^(FINE|IO|SLVR|DBG|ERR|WARN|  )" || true
+# No `|| true`: a pub get failure must abort here with its real error,
+# not cascade into a misleading "APK not found" after the build step.
+flutter pub get 2>&1 | grep -vE "^(FINE|IO|SLVR|DBG|ERR|WARN|  )"
 
 # ── [8] Build APK ──
 echo "[8/8] Building APK (this takes a few minutes)..."

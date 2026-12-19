@@ -8,6 +8,7 @@ import 'createaccount.dart';
 import 'verificationpage.dart';
 import 'forgot_password.dart';
 import '../components/button.dart';
+import '../components/app_logo.dart';
 import '../components/inputarea.dart';
 import '../components/loadingpopup.dart';
 import '../components/text.dart';
@@ -82,8 +83,10 @@ class _LoginpageState extends State<Loginpage> {
       if (!mounted) return;
       Navigator.pop(context); // close loading
 
-      // Indicate verification status for email/password users (Google is already verified)
-      final isVerified = cred.user?.emailVerified ?? false;
+      // Verification gate (same rule as cold start): Firebase link flag,
+      // OTP Worker flag, or Google account. Unverified users are routed
+      // to the verification screen below — no "continue anyway".
+      final isVerified = await AuthService().isVerifiedForAccess(cred.user!);
       final needsPhone = await UserRepository.instance.needsPhone(cred.user!.uid);
       if (!isVerified || needsPhone) {
         _showMessage(isVerified ? 'Login successful! Please add your phone number.' : 'Login successful! ⚠️ Email not verified — check your inbox.');
@@ -99,7 +102,7 @@ class _LoginpageState extends State<Loginpage> {
             title: Text(!isVerified ? 'Email not verified' : 'Phone missing', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
             content: Text(
               !isVerified
-                  ? 'Your email ${cred.user?.email ?? email} is not verified. Tap Verify to resend/confirm, or Continue to use the app (a banner will remain until verified).'
+                  ? 'Your email ${cred.user?.email ?? email} is not verified. Verify it to continue into the app.'
                   : 'Your phone number is missing. Please add it to complete your profile.',
               textAlign: TextAlign.center,
               style: AppTextStyles.body(color: AppColors.textSecondary),
@@ -108,15 +111,19 @@ class _LoginpageState extends State<Loginpage> {
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                  TextButton(
-                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
-                    },
-                    child: Text('Continue', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                  ),
+                  // "Continue anyway" only exists for the phone-number case
+                  // (already verified). Unverified users must verify first.
+                  if (isVerified) ...[
+                    const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
+                    TextButton(
+                      style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
+                      },
+                      child: Text('Continue', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
+                    ),
+                  ],
                   const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
                   TextButton(
                     style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
@@ -134,6 +141,7 @@ class _LoginpageState extends State<Loginpage> {
         return;
       }
 
+      if (!mounted) return;
       _showMessage("Login successful!");
       Navigator.pushReplacement(
         context,
@@ -142,17 +150,11 @@ class _LoginpageState extends State<Loginpage> {
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      String msg = e.message ?? "Login failed";
-      if (e.code == 'user-not-found' || e.code == 'wrong-password' || e.code == 'invalid-credential') {
-        msg = "Invalid email or password";
-      } else if (e.code == 'user-disabled') {
-        msg = "Account disabled";
-      }
-      _showMessage(msg);
+      _showMessage(friendlyAuthMessage(e));
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      _showMessage("Login failed: $e");
+      _showMessage(friendlyAuthMessage(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -193,12 +195,12 @@ class _LoginpageState extends State<Loginpage> {
         debugPrint('Firestore save failed (google login): $e');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Profile save failed: $e', style: const TextStyle(fontFamily: 'DMSans', fontSize: 12)), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 5)),
+            SnackBar(content: const Text("We couldn't finish setting up your profile. Please try again.", style: TextStyle(fontFamily: 'DMSans', fontSize: 12)), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 5)),
           );
         }
       }
       final fcmToken = await MessagingService().getToken();
-      if (kDebugMode) debugPrint('Google FCM token: $fcmToken');
+      if (kDebugMode) debugPrint('Google FCM token available: ${fcmToken != null && fcmToken.isNotEmpty}');
       if (fcmToken != null && cred.user != null) {
         await UserRepository.instance.saveFcmToken(uid: cred.user!.uid, token: fcmToken);
       }
@@ -242,20 +244,19 @@ class _LoginpageState extends State<Loginpage> {
         );
         return;
       }
+      if (!mounted) return;
       _showMessage('Google sign-in successful!');
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      if (e.code == 'account-exists-with-different-credential') {
-        _showMessage('Account exists with email/password. Please sign in with email or link Google in profile.');
-      } else if (e.code != 'cancelled') {
-        _showMessage(e.message ?? 'Google sign-in failed');
+      if (e.code != 'cancelled') {
+        _showMessage(friendlyAuthMessage(e));
       }
     } catch (e) {
       if (!mounted) return;
       Navigator.pop(context);
-      _showMessage('Google sign-in failed: $e');
+      _showMessage(friendlyAuthMessage(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -285,39 +286,36 @@ class _LoginpageState extends State<Loginpage> {
           Positioned(
             right: -64,
             top: -25,
-            child: Container(
-              decoration: const BoxDecoration(
-                image: DecorationImage(
-                  fit: BoxFit.contain,
-                  image: AssetImage('assets/logo.png'),
-                ),
-              ),
-              width: 117,
-              height: 252,
-            ),
+            child: const AppLogo(size: 164),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 28),
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: 28),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: const Color.fromRGBO(108, 0, 144, 1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.arrow_back,
-                          color: Colors.white,
-                          size: 20,
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => Navigator.maybePop(context),
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: const Color.fromRGBO(108, 0, 144, 1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Center(
+                          child: Icon(
+                            Icons.arrow_back,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                         ),
                       ),
                     ),
@@ -351,6 +349,9 @@ class _LoginpageState extends State<Loginpage> {
                   suffixicon: '',
                   obscuretext: false,
                   controller: _emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.email],
                 ),
                 const SizedBox(height: 12),
                 InputAreaForPassword(
@@ -358,6 +359,9 @@ class _LoginpageState extends State<Loginpage> {
                   label: 'Password',
                   placeholder: 'Enter your password',
                   controller: _passwordController,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.password],
+                  onSubmitted: (_) => _loginUser(),
                 ),
                 const SizedBox(height: 16),
                 GestureDetector(
@@ -369,7 +373,11 @@ class _LoginpageState extends State<Loginpage> {
                   onTap: () {
                     Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const ForgotPasswordPage()),
+                      MaterialPageRoute(
+                        builder: (_) => ForgotPasswordPage(
+                          initialEmail: _emailController.text.trim(),
+                        ),
+                      ),
                     );
                   },
                   child: Row(
@@ -434,7 +442,9 @@ class _LoginpageState extends State<Loginpage> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 24),
               ],
+              ),
             ),
           ),
         ],

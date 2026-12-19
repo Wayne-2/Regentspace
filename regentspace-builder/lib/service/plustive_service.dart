@@ -5,7 +5,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:intl/intl.dart';
 import 'app_tenant.dart';
 import 'plustive_config.dart';
 import 'user_repository.dart';
@@ -51,7 +50,7 @@ class PlustiveService {
   /// Verify Plustive webhook signature using HMAC-SHA256.
   /// The X-Plustive-Signature header contains the HMAC-SHA256 of the raw request body
   /// using the configured webhook secret.
-  bool _verifyWebhookSignature(String body, String signature) {
+  static bool _verifyWebhookSignature(String body, String signature) {
     if (signature.isEmpty) return false;
     final key = PlustiveConfig.webhookSecret;
     if (key.isEmpty) return false;
@@ -467,11 +466,6 @@ class PlustiveService {
     return [];
   }
 
-  // Unique transaction reference per customer+type+timestamp to prevent duplicates
-  String _transactionDocKey(String type, String reference) => '$type$reference';
-
-  String _refundDocKey(String requestId) => 'refund_$requestId';
-
   Future<void> _saveTransaction({
     required String requestId,
     required String type,
@@ -565,13 +559,7 @@ class PlustiveService {
       final body = jsonEncode(event);
       final signature = event['signature'] ?? '';
       if (signature.isNotEmpty && PlustiveConfig.webhookSecret.isNotEmpty) {
-        final key = PlustiveConfig.webhookSecret;
-        final hmac = Hmac(sha256, utf8.encode(key));
-        final bytes = hmac.convert(utf8.encode(body));
-        final expected = bytes.toString().toLowerCase();
-        final actual = signature.toLowerCase();
-        final verified = expected == actual;
-        if (!verified) {
+        if (!_verifyWebhookSignature(body, signature)) {
           if (kDebugMode) debugPrint('[Plustive webhook] signature verification FAILED for $reference');
           return; // Silently reject — do not credit wallet
         }
@@ -581,7 +569,6 @@ class PlustiveService {
 
       final txRef = tenant.plustiveTransactions.doc(reference);
       final snap = await txRef.get();
-      final existingStatus = snap.data()?['status'] as String?;
       final alreadyRefunded = snap.data()?['refunded'] as bool? ?? false;
 
       // Always update transaction status and metadata

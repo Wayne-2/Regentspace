@@ -9,6 +9,148 @@ import '../../service/build_tracker.dart';
 import '../../navigator.dart';
 import '../../theme/app_theme.dart';
 
+class _ThemePreset {
+  final String name;
+  final Color screenBg;
+  final Color surface;
+  final Color border;
+  final Color primary;
+  final Color onPrimary;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color textMuted;
+  final Color banner;
+  final Color onBanner;
+  final Color iconColor;
+  final Color iconBg;
+
+  const _ThemePreset({
+    required this.name,
+    required this.screenBg,
+    required this.surface,
+    required this.border,
+    required this.primary,
+    required this.onPrimary,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.textMuted,
+    required this.banner,
+    required this.onBanner,
+    required this.iconColor,
+    required this.iconBg,
+  });
+
+  List<Color> get swatches => [primary, banner, iconBg, screenBg];
+}
+
+const List<_ThemePreset> _themePresets = [
+  _ThemePreset(
+    name: 'Purple',
+    screenBg: Color(0xFFF7F3FB),
+    surface: Color(0xFFFFFFFF),
+    border: Color(0xFFE6D9F0),
+    primary: Color(0xFF6C0090),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF2E2340),
+    textSecondary: Color(0xFF6E6280),
+    textMuted: Color(0xFFA99CB8),
+    banner: Color(0xFF4A0063),
+    onBanner: Color(0xFFF3E9FA),
+    iconColor: Color(0xFF6C0090),
+    iconBg: Color(0xFFF0E6F8),
+  ),
+  _ThemePreset(
+    name: 'Blue',
+    screenBg: Color(0xFFF2F6FD),
+    surface: Color(0xFFFFFFFF),
+    border: Color(0xFFD8E3F5),
+    primary: Color(0xFF1565C0),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF1A2B4A),
+    textSecondary: Color(0xFF5B6B85),
+    textMuted: Color(0xFF9AA8BF),
+    banner: Color(0xFF0D47A1),
+    onBanner: Color(0xFFE7F0FF),
+    iconColor: Color(0xFF1565C0),
+    iconBg: Color(0xFFE7F0FE),
+  ),
+  _ThemePreset(
+    name: 'Green',
+    screenBg: Color(0xFFF1FAF4),
+    surface: Color(0xFFFFFFFF),
+    border: Color(0xFFD3EBDD),
+    primary: Color(0xFF1B7F4B),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF173324),
+    textSecondary: Color(0xFF4E6B58),
+    textMuted: Color(0xFF93AE9C),
+    banner: Color(0xFF0F5C35),
+    onBanner: Color(0xFFE6F6EC),
+    iconColor: Color(0xFF1B7F4B),
+    iconBg: Color(0xFFE4F5EB),
+  ),
+  _ThemePreset(
+    name: 'Orange',
+    screenBg: Color(0xFFFDF6EF),
+    surface: Color(0xFFFFFFFF),
+    border: Color(0xFFF3E0CC),
+    primary: Color(0xFFD9660B),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF3D2A17),
+    textSecondary: Color(0xFF7A5E43),
+    textMuted: Color(0xFFC0A488),
+    banner: Color(0xFF9C4A06),
+    onBanner: Color(0xFFFFF1E2),
+    iconColor: Color(0xFFD9660B),
+    iconBg: Color(0xFFFBEBDA),
+  ),
+  _ThemePreset(
+    name: 'Teal',
+    screenBg: Color(0xFFEFFAF9),
+    surface: Color(0xFFFFFFFF),
+    border: Color(0xFFCDEAE7),
+    primary: Color(0xFF0E7C7B),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF12312F),
+    textSecondary: Color(0xFF4A6A67),
+    textMuted: Color(0xFF8DA8A5),
+    banner: Color(0xFF085957),
+    onBanner: Color(0xFFE3F5F3),
+    iconColor: Color(0xFF0E7C7B),
+    iconBg: Color(0xFFE2F4F3),
+  ),
+  _ThemePreset(
+    name: 'Rose',
+    screenBg: Color(0xFFFDF2F6),
+    surface: Color(0xFFFFFFFF),
+    border: Color(0xFFF3D3E1),
+    primary: Color(0xFFC2185B),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFF3D1527),
+    textSecondary: Color(0xFF7A4459),
+    textMuted: Color(0xFFC0899D),
+    banner: Color(0xFF8E0F42),
+    onBanner: Color(0xFFFFE8F1),
+    iconColor: Color(0xFFC2185B),
+    iconBg: Color(0xFFFCE4EE),
+  ),
+  _ThemePreset(
+    name: 'Dark',
+    screenBg: Color(0xFF121212),
+    surface: Color(0xFF1E1E1E),
+    border: Color(0xFF2E2E2E),
+    primary: Color(0xFF8E5CF7),
+    onPrimary: Color(0xFFFFFFFF),
+    textPrimary: Color(0xFFF2F2F2),
+    textSecondary: Color(0xFFB8B8B8),
+    textMuted: Color(0xFF7A7A7A),
+    banner: Color(0xFF2A2140),
+    onBanner: Color(0xFFEDE7FB),
+    iconColor: Color(0xFFC4A7FF),
+    iconBg: Color(0xFF2A2440),
+  ),
+];
+
 class Regentcanva extends StatefulWidget {
   const Regentcanva({super.key});
 
@@ -27,6 +169,7 @@ class _RegentcanvaState extends State<Regentcanva> {
   bool _appIconRoundBorder = true; // true = rounded corners, false = square
   final List<Color> _recentColors = []; // recently used colors for picker
   double _phoneScale = 1.0; // responsive scale factor for phone previews
+  String? _selectedThemeName; // currently applied color theme
 
   double sc(double v) => v * _phoneScale;
   final Map<String, String> _elementTexts = {
@@ -78,6 +221,7 @@ class _RegentcanvaState extends State<Regentcanva> {
     'screenBackgrounds': Map<int, Color>.from(_screenBackgrounds),
     'elementTexts': Map<String, String>.from(_elementTexts),
     'appIconImage': _appIconImage != null ? Uint8List.fromList(_appIconImage!) : null,
+    'themeName': _selectedThemeName,
   };
 
   void _restoreSnapshot(Map<String, dynamic> s) {
@@ -94,6 +238,7 @@ class _RegentcanvaState extends State<Regentcanva> {
       ..clear()
       ..addAll(Map<String, String>.from(s['elementTexts']));
     _appIconImage = s['appIconImage'] as Uint8List?;
+    _selectedThemeName = s['themeName'] as String?;
   }
 
   void _pushUndo() {
@@ -544,6 +689,222 @@ class _RegentcanvaState extends State<Regentcanva> {
   }
 
   // ================================================================
+  // COLOR THEMES (TEMPLATES)
+  // ================================================================
+
+  Future<void> _persistThemeName(String? name) async {
+    final box = await Hive.openBox(_boxName);
+    if (name == null) {
+      await box.delete('templateTheme');
+    } else {
+      await box.put('templateTheme', name);
+    }
+  }
+
+  void _showThemeDropdown() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        title: Text('Color Theme',
+            textAlign: TextAlign.center,
+            style: AppTextStyles.title(color: AppColors.textPrimary)),
+        contentPadding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: _themePresets.length,
+            itemBuilder: (ctx, i) {
+              final t = _themePresets[i];
+              final selected = t.name == _selectedThemeName;
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _applyTheme(t);
+                  },
+                  child: Container(
+                    margin:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? AppColors.primary.withValues(alpha: 0.08)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: selected
+                            ? AppColors.primary
+                            : const Color(0xFFEDEDED),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        ...t.swatches.map(
+                          (c) => Container(
+                            width: 18,
+                            height: 18,
+                            margin: const EdgeInsets.only(right: 4),
+                            decoration: BoxDecoration(
+                              color: c,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0xFFD9D9D9),
+                                width: 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            t.name,
+                            style: TextStyle(
+                              fontFamily: 'DMSans',
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (selected)
+                          Icon(Icons.check_circle_rounded,
+                              size: 18, color: AppColors.primary),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Cancel',
+                style: AppTextStyles.body(color: AppColors.textSecondary)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _applyTheme(_ThemePreset t) {
+    _pushUndo();
+    setState(() {
+      _selectedThemeName = t.name;
+
+      // Screen backgrounds
+      for (var i = 0; i < 6; i++) {
+        _screenBackgrounds[i] = t.screenBg;
+      }
+
+      // Intro screen
+      _elementColors['intro_title'] = t.textPrimary;
+      _elementColors['intro_description'] = t.textSecondary;
+
+      // Auth shared (login + signup)
+      for (final p in ['login', 'signup']) {
+        _elementColors['${p}_app_name'] = t.textPrimary;
+        _elementColors['${p}_heading'] = t.textPrimary;
+        _elementColors['${p}_subtitle'] = t.textSecondary;
+        _elementColors['${p}_forgot'] = t.textMuted;
+        _elementColors['${p}_button'] = t.onPrimary;
+        _containerBackgrounds['${p}_button'] = t.primary;
+        _elementColors['${p}_signup'] = t.textSecondary;
+        _elementColors['${p}_login'] = t.textSecondary;
+      }
+
+      // Input fields
+      for (final k in [
+        'login_email',
+        'login_password',
+        'signup_username',
+        'signup_email',
+        'signup_password',
+        'signup_confirm',
+      ]) {
+        _containerBackgrounds[k] = t.surface;
+        _containerBackgrounds['${k}_border'] = t.border;
+        _elementColors['${k}_label'] = t.textSecondary;
+        _elementColors['${k}_hint'] = t.textMuted;
+      }
+
+      // Home screen
+      _elementColors['home_greeting_hello'] = t.textSecondary;
+      _elementColors['home_greeting_name'] = t.textPrimary;
+      _containerBackgrounds['home_avatar_bg'] = t.iconBg;
+      _elementColors['home_avatar_text'] = t.iconColor;
+      _elementColors['home_services_title'] = t.textPrimary;
+      _containerBackgrounds['home_wallet'] = t.banner;
+      _elementColors['home_wallet'] = t.onBanner;
+      _elementColors['home_wallet_label'] = t.onBanner;
+      _elementColors['home_wallet_amount'] = t.onBanner;
+      _containerBackgrounds['home_wallet_button'] = t.onPrimary;
+      _elementColors['home_wallet_button_text'] = t.primary;
+      for (final s in [
+        'airtime',
+        'data',
+        'electricity',
+        'cable',
+        'education',
+        'betting',
+        'water',
+        'more',
+      ]) {
+        _containerBackgrounds['service_$s'] = t.iconBg;
+        _elementColors['service_${s}_icon'] = t.iconColor;
+        _elementColors['service_${s}_text'] = t.textSecondary;
+      }
+
+      // Finance screen
+      _elementColors['finance_heading'] = t.textPrimary;
+      _elementColors['finance_subtitle'] = t.textSecondary;
+      _elementColors['finance_summary'] = t.textPrimary;
+      _containerBackgrounds['finance_summary_bg'] = t.surface;
+      _containerBackgrounds['finance_summary_border'] = t.border;
+      _elementColors['finance_plan_title'] = t.textPrimary;
+      _containerBackgrounds['finance_plan_card'] = t.banner;
+      _elementColors['finance_plan_card'] = t.onBanner;
+      _elementColors['finance_plan_card_title'] = t.onBanner;
+      _elementColors['finance_plan_card_subtitle'] = t.onBanner;
+      _elementColors['finance_plan_card_renew'] = t.onBanner;
+      _containerBackgrounds['finance_plan_card_button'] = t.onPrimary;
+      _elementColors['finance_plan_card_button_text'] = t.primary;
+      _elementColors['finance_transactions_title'] = t.textPrimary;
+      _containerBackgrounds['finance_transactions_list'] = t.surface;
+      _elementColors['finance_transactions_list_icon'] = t.iconColor;
+      _elementColors['finance_transactions_list_text'] = t.textPrimary;
+
+      // Profile screen
+      _elementColors['profile_heading'] = t.textPrimary;
+      _containerBackgrounds['profile_avatar_bg'] = t.iconBg;
+      _elementColors['profile_avatar_text'] = t.iconColor;
+      _elementColors['profile_name'] = t.textPrimary;
+      _elementColors['profile_email'] = t.textSecondary;
+      for (final m in [
+        'personal',
+        'payment',
+        'security',
+        'notifications',
+        'help',
+        'logout',
+      ]) {
+        _containerBackgrounds['profile_$m'] = t.surface;
+        _containerBackgrounds['profile_${m}_border'] = t.border;
+        _elementColors['profile_$m'] = t.textPrimary;
+      }
+    });
+    _persistThemeName(t.name);
+  }
+
+  // ================================================================
   // HIVE PERSISTENCE
   // ================================================================
 
@@ -585,6 +946,11 @@ class _RegentcanvaState extends State<Regentcanva> {
     await box.put('appIconCrop', _appIconCrop);
     await box.put('appIconRoundBorder', _appIconRoundBorder);
     await box.put('recentColors', _recentColors.map((c) => c.toARGB32()).toList());
+    if (_selectedThemeName != null) {
+      await box.put('templateTheme', _selectedThemeName);
+    } else {
+      await box.delete('templateTheme');
+    }
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -611,6 +977,7 @@ class _RegentcanvaState extends State<Regentcanva> {
       _appIcon = Icons.image_outlined;
       _appIconCrop = true;
       _appIconRoundBorder = true;
+      _selectedThemeName = null;
 
       // Restore default texts
       _elementTexts
@@ -712,6 +1079,7 @@ class _RegentcanvaState extends State<Regentcanva> {
         ..clear()
         ..addAll((recentColorInts as List).map((v) => Color(v as int)));
     }
+    _selectedThemeName = box.get('templateTheme') as String?;
 
     if (mounted) setState(() {});
   }
@@ -797,7 +1165,7 @@ class _RegentcanvaState extends State<Regentcanva> {
         'version': '1.0.0',
         'versionCode': 1,
         'fcmChannel': '${sanitizedName.toLowerCase()}_channel',
-        if (iconBase64 != null) 'iconBase64': iconBase64,
+        'iconBase64': ?iconBase64,
         if (iconBase64 != null) 'iconFit': _appIconCrop ? 'cover' : 'contain',
         if (iconBase64 != null) 'iconRoundBorder': _appIconRoundBorder,
       },
@@ -811,7 +1179,7 @@ class _RegentcanvaState extends State<Regentcanva> {
       'theme': {
         'primaryColor': _colorToHex(_containerBackgrounds['login_button'] ?? const Color(0xFF6C0090)),
         'accentColor': _colorToHex(_containerBackgrounds['signup_button'] ?? const Color(0xFF740690)),
-        'background': '#F5F5F7',
+        'background': _screenBackgrounds[0] != null ? _colorToHex(_screenBackgrounds[0]!) : '#F5F5F7',
       },
       'screens': screens,
     };
@@ -972,8 +1340,8 @@ class _RegentcanvaState extends State<Regentcanva> {
                                 icon: Icons.dashboard_outlined,
                                 label: 'Templates',
                                 isActive: _isEditMode,
-                                isAvailable: false,
-                                onTap: () {},
+                                isAvailable: _isEditMode,
+                                onTap: _showThemeDropdown,
                               ),
                             ],
                           );
@@ -1823,14 +2191,14 @@ class _RegentcanvaState extends State<Regentcanva> {
               children: [
                 CircleAvatar(
                   radius: sc(18),
-                  backgroundColor: const Color(0xFFE5E5E5),
+                  backgroundColor: _containerBackgrounds['home_avatar_bg'] ?? const Color(0xFFE5E5E5),
                   child: Text(
                     initials,
                     style: TextStyle(
                       fontFamily: 'DMSans',
                       fontSize: sc(12),
                       fontWeight: FontWeight.w700,
-                      color: const Color(0xFF777777),
+                      color: _elementColors['home_avatar_text'] ?? const Color(0xFF777777),
                     ),
                   ),
                 ),
@@ -1844,7 +2212,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                         fontFamily: 'DMSans',
                         fontSize: sc(7),
                         fontWeight: FontWeight.w400,
-                        color: const Color(0xFFAAAAAA),
+                        color: _elementColors['home_greeting_hello'] ?? const Color(0xFFAAAAAA),
                       ),
                     ),
                     SizedBox(height: sc(2)),
@@ -1854,7 +2222,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                         fontFamily: 'DMSans',
                         fontSize: sc(10),
                         fontWeight: FontWeight.w600,
-                        color: const Color(0xFF333333),
+                        color: _elementColors['home_greeting_name'] ?? const Color(0xFF333333),
                       ),
                     ),
                   ],
@@ -1979,7 +2347,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                 fontFamily: 'DMSans',
                 fontSize: sc(11.5),
                 fontWeight: FontWeight.w600,
-                color: const Color(0xFF444444),
+                color: _elementColors['home_services_title'] ?? const Color(0xFF444444),
               ),
             ),
           ),
@@ -2060,7 +2428,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                 fontFamily: 'DMSans',
                 fontSize: sc(15),
                 fontWeight: FontWeight.w700,
-                color: const Color(0xFF333333),
+                color: _elementColors['finance_heading'] ?? const Color(0xFF333333),
               ),
             ),
           ),
@@ -2073,7 +2441,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                 fontFamily: 'DMSans',
                 fontSize: sc(8.5),
                 fontWeight: FontWeight.w400,
-                color: const Color(0xFFAAAAAA),
+                color: _elementColors['finance_subtitle'] ?? const Color(0xFFAAAAAA),
               ),
             ),
           ),
@@ -2092,6 +2460,8 @@ class _RegentcanvaState extends State<Regentcanva> {
                     icon: Icons.account_balance_wallet_rounded,
                     iconColor: _elementColors['finance_summary'],
                     textColor: _elementColors['finance_summary'],
+                    bgColor: _containerBackgrounds['finance_summary_bg'],
+                    borderColor: _containerBackgrounds['finance_summary_border'],
                     scale: _phoneScale,
                   ),
                 ),
@@ -2103,6 +2473,8 @@ class _RegentcanvaState extends State<Regentcanva> {
                     icon: Icons.trending_down_rounded,
                     iconColor: _elementColors['finance_summary'],
                     textColor: _elementColors['finance_summary'],
+                    bgColor: _containerBackgrounds['finance_summary_bg'],
+                    borderColor: _containerBackgrounds['finance_summary_border'],
                     scale: _phoneScale,
                   ),
                 ),
@@ -2120,7 +2492,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                 fontFamily: 'DMSans',
                 fontSize: sc(11.5),
                 fontWeight: FontWeight.w600,
-                color: const Color(0xFF444444),
+                color: _elementColors['finance_plan_title'] ?? const Color(0xFF444444),
               ),
             ),
           ),
@@ -2206,7 +2578,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                 fontFamily: 'DMSans',
                 fontSize: sc(11.5),
                 fontWeight: FontWeight.w600,
-                color: const Color(0xFF444444),
+                color: _elementColors['finance_transactions_title'] ?? const Color(0xFF444444),
               ),
             ),
           ),
@@ -2255,7 +2627,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                 fontFamily: 'DMSans',
                 fontSize: sc(15),
                 fontWeight: FontWeight.w700,
-                color: const Color(0xFF333333),
+                color: _elementColors['profile_heading'] ?? const Color(0xFF333333),
               ),
             ),
           ),
@@ -2270,14 +2642,14 @@ class _RegentcanvaState extends State<Regentcanva> {
                 children: [
                   CircleAvatar(
                     radius: sc(26),
-                    backgroundColor: const Color(0xFFE5E5E5),
+                    backgroundColor: _containerBackgrounds['profile_avatar_bg'] ?? const Color(0xFFE5E5E5),
                     child: Text(
                       initials,
                       style: TextStyle(
                         fontFamily: 'DMSans',
                         fontSize: sc(15),
                         fontWeight: FontWeight.w700,
-                        color: const Color(0xFF777777),
+                        color: _elementColors['profile_avatar_text'] ?? const Color(0xFF777777),
                       ),
                     ),
                   ),
@@ -2288,7 +2660,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                       fontFamily: 'DMSans',
                       fontSize: sc(11.5),
                       fontWeight: FontWeight.w600,
-                      color: const Color(0xFF333333),
+                      color: _elementColors['profile_name'] ?? const Color(0xFF333333),
                     ),
                   ),
                   SizedBox(height: sc(2)),
@@ -2297,7 +2669,7 @@ class _RegentcanvaState extends State<Regentcanva> {
                     style: TextStyle(
                       fontFamily: 'DMSans',
                       fontSize: sc(8.5),
-                      color: const Color(0xFFAAAAAA),
+                      color: _elementColors['profile_email'] ?? const Color(0xFFAAAAAA),
                     ),
                   ),
                 ],
@@ -2310,33 +2682,33 @@ class _RegentcanvaState extends State<Regentcanva> {
           _selectable(id: 'profile_personal', fullWidth: true, child: _ProfileMenuItem(
             icon: Icons.person_outline_rounded, label: 'Personal Information',
             bgColor: _containerBackgrounds['profile_personal'], iconColor: _elementColors['profile_personal'],
-            textColor: _elementColors['profile_personal'], scale: _phoneScale,
+            textColor: _elementColors['profile_personal'], borderColor: _containerBackgrounds['profile_personal_border'], scale: _phoneScale,
           )),
           _selectable(id: 'profile_payment', fullWidth: true, child: _ProfileMenuItem(
             icon: Icons.credit_card_rounded, label: 'Payment Methods',
             bgColor: _containerBackgrounds['profile_payment'], iconColor: _elementColors['profile_payment'],
-            textColor: _elementColors['profile_payment'], scale: _phoneScale,
+            textColor: _elementColors['profile_payment'], borderColor: _containerBackgrounds['profile_payment_border'], scale: _phoneScale,
           )),
           _selectable(id: 'profile_security', fullWidth: true, child: _ProfileMenuItem(
             icon: Icons.lock_outline_rounded, label: 'Security',
             bgColor: _containerBackgrounds['profile_security'], iconColor: _elementColors['profile_security'],
-            textColor: _elementColors['profile_security'], scale: _phoneScale,
+            textColor: _elementColors['profile_security'], borderColor: _containerBackgrounds['profile_security_border'], scale: _phoneScale,
           )),
           _selectable(id: 'profile_notifications', fullWidth: true, child: _ProfileMenuItem(
             icon: Icons.notifications_none_rounded, label: 'Notifications',
             bgColor: _containerBackgrounds['profile_notifications'], iconColor: _elementColors['profile_notifications'],
-            textColor: _elementColors['profile_notifications'], scale: _phoneScale,
+            textColor: _elementColors['profile_notifications'], borderColor: _containerBackgrounds['profile_notifications_border'], scale: _phoneScale,
           )),
           _selectable(id: 'profile_help', fullWidth: true, child: _ProfileMenuItem(
             icon: Icons.help_outline_rounded, label: 'Help & Support',
             bgColor: _containerBackgrounds['profile_help'], iconColor: _elementColors['profile_help'],
-            textColor: _elementColors['profile_help'], scale: _phoneScale,
+            textColor: _elementColors['profile_help'], borderColor: _containerBackgrounds['profile_help_border'], scale: _phoneScale,
           )),
           SizedBox(height: sc(10)),
           _selectable(id: 'profile_logout', fullWidth: true, child: _ProfileMenuItem(
             icon: Icons.logout_rounded, label: 'Log Out', isDestructive: true,
             bgColor: _containerBackgrounds['profile_logout'], iconColor: _elementColors['profile_logout'],
-            textColor: _elementColors['profile_logout'], scale: _phoneScale,
+            textColor: _elementColors['profile_logout'], borderColor: _containerBackgrounds['profile_logout_border'], scale: _phoneScale,
           )),
         ],
       ),
@@ -2622,6 +2994,8 @@ class _FinanceSummaryTile extends StatelessWidget {
   final IconData icon;
   final Color? iconColor;
   final Color? textColor;
+  final Color? bgColor;
+  final Color? borderColor;
   final double scale;
 
   const _FinanceSummaryTile({
@@ -2630,6 +3004,8 @@ class _FinanceSummaryTile extends StatelessWidget {
     required this.icon,
     this.iconColor,
     this.textColor,
+    this.bgColor,
+    this.borderColor,
     this.scale = 1.0,
   });
 
@@ -2640,9 +3016,9 @@ class _FinanceSummaryTile extends StatelessWidget {
     return Container(
       padding: EdgeInsets.all(sc(12)),
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F7F7),
+        color: bgColor ?? const Color(0xFFF7F7F7),
         borderRadius: BorderRadius.circular(sc(12)),
-        border: Border.all(color: const Color(0xFFE5E5E5), width: 1),
+        border: Border.all(color: borderColor ?? const Color(0xFFE5E5E5), width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2769,6 +3145,7 @@ class _ProfileMenuItem extends StatelessWidget {
   final Color? bgColor;
   final Color? iconColor;
   final Color? textColor;
+  final Color? borderColor;
   final double scale;
 
   const _ProfileMenuItem({
@@ -2778,6 +3155,7 @@ class _ProfileMenuItem extends StatelessWidget {
     this.bgColor,
     this.iconColor,
     this.textColor,
+    this.borderColor,
     this.scale = 1.0,
   });
 
@@ -2795,7 +3173,7 @@ class _ProfileMenuItem extends StatelessWidget {
       decoration: BoxDecoration(
         color: bgColor ?? defaultBg,
         borderRadius: BorderRadius.circular(sc(12)),
-        border: Border.all(color: defaultBorder, width: 1),
+        border: Border.all(color: borderColor ?? defaultBorder, width: 1),
       ),
       child: Row(
         children: [

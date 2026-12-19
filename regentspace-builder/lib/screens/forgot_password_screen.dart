@@ -5,7 +5,8 @@ import '../config/build_config.dart';
 import '../service/auth_service.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
-  const ForgotPasswordScreen({super.key});
+  final String initialEmail;
+  const ForgotPasswordScreen({super.key, this.initialEmail = ''});
 
   @override
   State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
@@ -17,6 +18,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   bool _loading = false;
   bool _sent = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialEmail.trim().isNotEmpty) {
+      _emailCtrl.text = widget.initialEmail.trim();
+    }
+  }
 
   @override
   void dispose() {
@@ -42,7 +51,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       setState(() { _sent = true; _loading = false; });
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
-      setState(() { _loading = false; _error = _friendlyError(e.code); });
+      // Don't reveal whether an email is registered (avoids account enumeration).
+      if (e.code == 'user-not-found') {
+        setState(() { _sent = true; _loading = false; _error = null; });
+      } else {
+        setState(() { _loading = false; _error = _friendlyError(e.code); });
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() { _loading = false; _error = 'Could not send the reset email. Please try again.'; });
@@ -124,7 +138,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     decoration: BoxDecoration(
-                      color: _loading ? primary.withOpacity(0.5) : primary,
+                      color: _loading ? primary.withValues(alpha: 0.5) : primary,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Center(

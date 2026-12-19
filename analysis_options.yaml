@@ -9,6 +9,13 @@
 # packages, and plugins designed to encourage good coding practices.
 include: package:flutter_lints/flutter.yaml
 
+# `regentspace-builder` is a separate Flutter package (its own pubspec.yaml).
+# Analyze it from inside that directory so the root app's analysis is not
+# polluted by the template project.
+analyzer:
+  exclude:
+    - regentspace-builder/**
+
 linter:
   # The lint rules applied to this project can be customized in the
   # section below to disable rules from the `package:flutter_lints/flutter.yaml`

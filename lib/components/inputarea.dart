@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/svg.dart';
 
 class Inputarea extends StatelessWidget {
@@ -10,6 +11,11 @@ class Inputarea extends StatelessWidget {
     required this.suffixicon,
     required this.obscuretext,
     required this.controller,
+    this.keyboardType,
+    this.textInputAction,
+    this.onSubmitted,
+    this.autofillHints,
+    this.inputFormatters,
   });
   final String prefixicon;
   final String label;
@@ -17,6 +23,11 @@ class Inputarea extends StatelessWidget {
   final String suffixicon;
   final bool obscuretext;
   final TextEditingController controller;
+  final TextInputType? keyboardType;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onSubmitted;
+  final Iterable<String>? autofillHints;
+  final List<TextInputFormatter>? inputFormatters;
 
   @override
   Widget build(BuildContext context) {
@@ -56,6 +67,11 @@ class Inputarea extends StatelessWidget {
                     child: TextField(
                       controller: controller,
                       obscureText: obscuretext,
+                      keyboardType: keyboardType,
+                      textInputAction: textInputAction,
+                      onSubmitted: onSubmitted,
+                      autofillHints: autofillHints,
+                      inputFormatters: inputFormatters,
                       style: TextStyle(fontFamily: 'DMSans', fontSize: 14, color: const Color.fromRGBO(32, 19, 11, 1)),
                       decoration: InputDecoration(
                         isDense: true,
@@ -94,12 +110,18 @@ class InputAreaForPassword extends StatefulWidget {
     required this.label,
     required this.placeholder,
     required this.controller,
+    this.textInputAction,
+    this.onSubmitted,
+    this.autofillHints,
   });
 
   final String prefixIcon;
   final String label;
   final String placeholder;
   final TextEditingController controller;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onSubmitted;
+  final Iterable<String>? autofillHints;
 
   @override
   State<InputAreaForPassword> createState() => _InputAreaForPasswordState();
@@ -146,6 +168,12 @@ class _InputAreaForPasswordState extends State<InputAreaForPassword> {
                     child: TextField(
                       controller: widget.controller,
                       obscureText: isObscured,
+                      keyboardType: TextInputType.visiblePassword,
+                      textInputAction: widget.textInputAction,
+                      onSubmitted: widget.onSubmitted,
+                      autofillHints: widget.autofillHints,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       style: TextStyle(fontFamily: 'DMSans', fontSize: 14, color: const Color.fromRGBO(32, 19, 11, 1)),
                       decoration: InputDecoration(
                         isDense: true,
@@ -165,15 +193,19 @@ class _InputAreaForPasswordState extends State<InputAreaForPassword> {
             ),
             const SizedBox(width: 8),
             GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: () {
                 setState(() {
                   isObscured = !isObscured;
                 });
               },
-              child: SvgPicture.asset(
-                isObscured ? "assets/icons/Eye.svg" : "assets/icons/Eye_off.svg",
-                width: 20,
-                height: 20,
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: SvgPicture.asset(
+                  isObscured ? "assets/icons/Eye.svg" : "assets/icons/Eye_off.svg",
+                  width: 20,
+                  height: 20,
+                ),
               ),
             ),
           ],

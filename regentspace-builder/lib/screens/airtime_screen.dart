@@ -101,6 +101,7 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
           network: _selectedNetwork!,
           amount: amount.toString(),
         );
+        if (!mounted) return;
         final msg = status == 'delivered' ? 'Airtime purchase successful' : 'Airtime purchase pending';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(msg),
@@ -151,7 +152,7 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
                     width: 72,
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
-                      color: selected ? (n['color'] as Color).withOpacity(0.15) : Colors.white,
+                      color: selected ? (n['color'] as Color).withValues(alpha: 0.15) : Colors.white,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: selected ? (n['color'] as Color) : const Color(0xFFE0E0E0),
@@ -177,7 +178,18 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
               controller: _phoneController,
               keyboardType: TextInputType.phone,
               style: TextStyle(fontFamily: 'DMSans', fontSize: 14),
-              decoration: _inputDecoration(config, 'e.g. 08012345678'),
+              decoration: _inputDecoration(config, 'e.g. 08012345678').copyWith(
+                suffixIcon: _loadingPhone
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : null,
+              ),
             ),
             const SizedBox(height: 20),
             Text(config.getText('airtime_amount_label', fallback: 'Amount (₦)'),

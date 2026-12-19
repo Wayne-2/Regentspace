@@ -2,6 +2,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'app_tenant.dart';
 
+void _log(Object? message) {
+  if (kDebugMode) debugPrint('$message');
+}
+
 /// Monnify credentials — shared across all generated apps.
 /// Firestore path: apps/regentspace-builder/config/monnify
 /// Recommended priority:
@@ -67,16 +71,16 @@ class MonnifyConfig {
   static Future<void> loadFromFirestore() async {
     try {
       final path = 'apps/${AppTenant.platformAppId}/config/monnify';
-      print('[MonnifyConfig] Loading from Firestore path: $path');
+      _log('[MonnifyConfig] Loading from Firestore path: $path');
       final snap = await _configDoc.get();
       if (snap.exists && snap.data() != null) {
         _firestoreCache = snap.data() as Map<String, dynamic>;
-        print('[MonnifyConfig] LOADED OK — baseUrl=$baseUrl, apiKey=${apiKey.substring(0, apiKey.length > 8 ? 8 : apiKey.length)}..., contractCode=${contractCode.substring(0, contractCode.length > 4 ? 4 : contractCode.length)}..., useDirect=$useDirect');
+        _log('[MonnifyConfig] LOADED OK — baseUrl=$baseUrl, apiKey=${apiKey.isEmpty ? "EMPTY" : "SET"}, contractCode=${contractCode.isEmpty ? "EMPTY" : "SET"}, useDirect=$useDirect');
       } else {
-        print('[MonnifyConfig] DOC NOT FOUND at $path — create it in Firebase Console with fields: baseUrl, apiKey, secretKey, contractCode, useDirect');
+        _log('[MonnifyConfig] DOC NOT FOUND at $path — create it in Firebase Console with fields: baseUrl, apiKey, secretKey, contractCode, useDirect');
       }
     } catch (e) {
-      print('[MonnifyConfig] LOAD FAILED: $e');
+      _log('[MonnifyConfig] LOAD FAILED: $e');
     }
   }
 
@@ -88,11 +92,11 @@ class MonnifyConfig {
   static bool get isConfigured =>
       apiKey.isNotEmpty && secretKey.isNotEmpty && contractCode.isNotEmpty && baseUrl.isNotEmpty;
 
-  static String get debugStatus => 'MonnifyConfig[isConfigured=$isConfigured, baseUrl=$baseUrl, apiKey=${apiKey.isEmpty ? "EMPTY" : "${apiKey.substring(0, apiKey.length > 8 ? 8 : apiKey.length)}..."}, secretKey=${secretKey.isEmpty ? "EMPTY" : "SET"}, contractCode=${contractCode.isEmpty ? "EMPTY" : contractCode}]';
+  static String get debugStatus => 'MonnifyConfig[isConfigured=$isConfigured, baseUrl=$baseUrl, apiKey=${apiKey.isEmpty ? "EMPTY" : "SET"}, secretKey=${secretKey.isEmpty ? "EMPTY" : "SET"}, contractCode=${contractCode.isEmpty ? "EMPTY" : "SET"}]';
 
   static void assertConfigured() {
     if (!isConfigured) {
-      print('[MonnifyConfig] NOT CONFIGURED — $debugStatus');
+      _log('[MonnifyConfig] NOT CONFIGURED — $debugStatus');
     }
   }
 }

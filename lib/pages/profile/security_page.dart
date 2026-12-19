@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:flutter/material.dart';
+import '../../service/auth_service.dart';
 import '../../theme/app_theme.dart';
 import '../../auth_page/login.dart';
 
@@ -12,9 +13,6 @@ class SecurityPage extends StatefulWidget {
 }
 
 class _SecurityPageState extends State<SecurityPage> {
-  bool _biometricsEnabled = false;
-  bool _twoFactorEnabled = false;
-
   void _showChangePasswordDialog() {
     final currentCtrl = TextEditingController();
     final newCtrl = TextEditingController();
@@ -68,9 +66,10 @@ class _SecurityPageState extends State<SecurityPage> {
                   }
                   try {
                     final user = FirebaseAuth.instance.currentUser;
-                    if (user == null) return;
+                    final email = user?.email;
+                    if (user == null || email == null || email.isEmpty) return;
                     final cred = EmailAuthProvider.credential(
-                      email: user.email!,
+                      email: email,
                       password: currentCtrl.text,
                     );
                     await user.reauthenticateWithCredential(cred);
@@ -84,7 +83,7 @@ class _SecurityPageState extends State<SecurityPage> {
                   } catch (e) {
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed: $e'), backgroundColor: AppColors.error),
+                        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: AppColors.error),
                       );
                     }
                   }
@@ -121,6 +120,8 @@ class _SecurityPageState extends State<SecurityPage> {
 
   @override
   Widget build(BuildContext context) {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    final hasPasswordProvider = currentUser?.providerData.any((provider) => provider.providerId == 'password') ?? false;
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -151,8 +152,19 @@ class _SecurityPageState extends State<SecurityPage> {
               child: _SettingTile(
                 icon: Icons.lock_outline_rounded,
                 title: 'Change Password',
-                subtitle: 'Update your account password',
-                onTap: _showChangePasswordDialog,
+                subtitle: hasPasswordProvider
+                    ? 'Update your account password'
+                    : 'Managed by your sign-in provider',
+                onTap: hasPasswordProvider
+                    ? _showChangePasswordDialog
+                    : () {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Password changes are managed by Google for Google sign-in accounts.'),
+                            backgroundColor: AppColors.primary,
+                          ),
+                        );
+                      },
               ),
             ),
 
@@ -172,31 +184,17 @@ class _SecurityPageState extends State<SecurityPage> {
                   _SwitchTile(
                     icon: Icons.fingerprint_rounded,
                     title: 'Biometric Login',
-                    subtitle: 'Use fingerprint or face ID',
-                    value: _biometricsEnabled,
-                    onChanged: (v) {
-                      setState(() => _biometricsEnabled = v);
-                      if (v) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Biometric login coming soon'), backgroundColor: Color(0xFF740690)),
-                        );
-                      }
-                    },
+                    subtitle: 'Not available yet',
+                    value: false,
+                    onChanged: null,
                   ),
                   const Divider(height: 1, thickness: 0.5, indent: 52, color: AppColors.border),
                   _SwitchTile(
                     icon: Icons.security_rounded,
                     title: 'Two-Factor Authentication',
-                    subtitle: 'Extra layer of security',
-                    value: _twoFactorEnabled,
-                    onChanged: (v) {
-                      setState(() => _twoFactorEnabled = v);
-                      if (v) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Two-factor authentication coming soon'), backgroundColor: Color(0xFF740690)),
-                        );
-                      }
-                    },
+                    subtitle: 'Not available yet',
+                    value: false,
+                    onChanged: null,
                   ),
                 ],
               ),
@@ -218,12 +216,7 @@ class _SecurityPageState extends State<SecurityPage> {
                   _SettingTile(
                     icon: Icons.visibility_outlined,
                     title: 'Profile Visibility',
-                    subtitle: 'Control who can see your profile',
-                    onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Profile visibility settings coming soon'), backgroundColor: Color(0xFF740690)),
-                      );
-                    },
+                    subtitle: 'Not available yet',
                   ),
                   const Divider(height: 1, thickness: 0.5, indent: 52, color: AppColors.border),
                   _SettingTile(
@@ -273,8 +266,17 @@ class _SecurityPageState extends State<SecurityPage> {
                     }
                   } catch (e) {
                     if (context.mounted) {
+                      final requiresRecentLogin =
+                          e is FirebaseAuthException && e.code == 'requires-recent-login';
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Delete failed: $e'), backgroundColor: const Color(0xFFC62828)),
+                        SnackBar(
+                          content: Text(
+                            requiresRecentLogin
+                                ? 'For your safety, sign in again and retry deleting your account.'
+                                : "We couldn't delete your account. Please try again.",
+                          ),
+                          backgroundColor: const Color(0xFFC62828),
+                        ),
                       );
                     }
                   }
@@ -294,21 +296,26 @@ class _SettingTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final bool isDestructive;
 
   const _SettingTile({
     required this.icon,
     required this.title,
     required this.subtitle,
-    required this.onTap,
+    this.onTap,
     this.isDestructive = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final color = isDestructive ? AppColors.error : AppColors.primary;
-    final textColor = isDestructive ? AppColors.error : AppColors.textPrimary;
+    final enabled = onTap != null;
+    final color = !enabled
+        ? AppColors.textHint
+        : (isDestructive ? AppColors.error : AppColors.primary);
+    final textColor = !enabled
+        ? AppColors.textTertiary
+        : (isDestructive ? AppColors.error : AppColors.textPrimary);
 
     return Material(
       color: Colors.transparent,
@@ -323,7 +330,7 @@ class _SettingTile extends StatelessWidget {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color: isDestructive ? AppColors.error.withValues(alpha: 0.1) : AppColors.primarySoft,
+                  color: isDestructive && enabled ? AppColors.error.withValues(alpha: 0.1) : AppColors.primarySoft,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(icon, color: color, size: 20),
@@ -339,7 +346,18 @@ class _SettingTile extends StatelessWidget {
                   ],
                 ),
               ),
-              const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.textHint),
+              if (enabled)
+                const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.textHint)
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.primarySoft,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: AppColors.primaryLight),
+                  ),
+                  child: Text('Soon', style: AppTextStyles.labelSmall(color: AppColors.textTertiary)),
+                ),
             ],
           ),
         ),
@@ -353,7 +371,7 @@ class _SwitchTile extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   const _SwitchTile({
     required this.icon,
@@ -365,6 +383,7 @@ class _SwitchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onChanged != null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
@@ -376,14 +395,23 @@ class _SwitchTile extends StatelessWidget {
               color: AppColors.primarySoft,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: AppColors.primary, size: 20),
+            child: Icon(
+              icon,
+              color: enabled ? AppColors.primary : AppColors.textHint,
+              size: 20,
+            ),
           ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: AppTextStyles.body(color: AppColors.textPrimary)),
+                Text(
+                  title,
+                  style: AppTextStyles.body(
+                    color: enabled ? AppColors.textPrimary : AppColors.textTertiary,
+                  ),
+                ),
                 const SizedBox(height: 2),
                 Text(subtitle, style: AppTextStyles.caption(color: AppColors.textTertiary)),
               ],
@@ -392,7 +420,7 @@ class _SwitchTile extends StatelessWidget {
           Switch(
             value: value,
             onChanged: onChanged,
-            activeColor: Colors.white,
+            activeThumbColor: Colors.white,
             activeTrackColor: AppColors.primary,
           ),
         ],

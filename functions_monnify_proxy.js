@@ -1,6 +1,8 @@
 // Firebase Functions proxy for Monnify — keeps secret keys OFF device.
 // Deploy: firebase init functions (Node), place this in functions/index.js, then `firebase deploy --only functions`
 // Set secrets: firebase functions:secrets:set MONNIFY_API_KEY && MONNIFY_SECRET_KEY && MONNIFY_CONTRACT_CODE && MONNIFY_BASE_URL
+// Optional merchant-KYC mode: also set MONNIFY_MERCHANT_BVN (and optionally MONNIFY_MERCHANT_NIN)
+// as function secrets/env vars. They are attached server-side to reserved-account creation.
 //
 // Why: Direct client Basic auth exposes secret in APK/IPA (extractable). Proxy signs requests server-side.
 // Sandbox may use direct=true for quick testing; prod MUST use proxy (MONNIFY_USE_DIRECT=false + --dart-define).
@@ -14,6 +16,7 @@ const apiKey = defineSecret("MONNIFY_API_KEY");
 const secretKey = defineSecret("MONNIFY_SECRET_KEY");
 const contractCode = defineSecret("MONNIFY_CONTRACT_CODE");
 const baseUrl = defineSecret("MONNIFY_BASE_URL"); // https://api.monnify.com or https://sandbox.monnify.com
+const webhookKey = defineSecret("MONNIFY_WEBHOOK_KEY");
 
 let cachedToken = null, tokenExp = 0;
 async function getToken() {
@@ -35,10 +38,19 @@ exports.monnifyCreateReservedAccount = onCall({secrets: [apiKey, secretKey, cont
   if (!req.auth) throw new Error("Unauthenticated");
   const token = await getToken();
   const url = `${baseUrl.value()}/api/v2/bank-transfer/reserved-accounts`;
+  const payload = {...req.data, contractCode: req.data.contractCode || contractCode.value()};
+  // Merchant-KYC mode: attach merchant BVN/NIN from the server environment so
+  // clients never need to collect or send the end customer's BVN/NIN.
+  const merchantBvn = (process.env.MONNIFY_MERCHANT_BVN || "").replace(/\s+/g, "");
+  const merchantNin = (process.env.MONNIFY_MERCHANT_NIN || "").replace(/\s+/g, "");
+  if (merchantBvn && !/^\d{11}$/.test(merchantBvn)) throw new Error("MONNIFY_MERCHANT_BVN must be 11 digits");
+  if (merchantNin && !/^\d{11}$/.test(merchantNin)) throw new Error("MONNIFY_MERCHANT_NIN must be 11 digits");
+  if (merchantBvn) payload.bvn = merchantBvn;
+  if (merchantNin) payload.nin = merchantNin;
   const res = await fetch(url, {
     method: "POST",
     headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-    body: JSON.stringify({...req.data, contractCode: req.data.contractCode || contractCode.value()}),
+    body: JSON.stringify(payload),
   });
   const body = await res.json();
   if (!res.ok) throw new Error(`Monnify ${res.status}: ${JSON.stringify(body)}`);
@@ -126,7 +138,7 @@ exports.monnifyDisburse = onCall({secrets: [apiKey, secretKey, baseUrl]}, async 
 // Verifies hash, then writes to Firestore monnify_transactions + bumps totals.
 // Configure webhook secret in Monnify dashboard and define as MONNIFY_WEBHOOK_KEY secret.
 // IMPORTANT: Monnify may not provide a signature header in all regions; fall back to idempotent Firestore writes.
-exports.monnifyWebhook = onRequest({secrets: [defineSecret("MONNIFY_WEBHOOK_KEY")]}, async (req, res) => {
+exports.monnifyWebhook = onRequest({secrets: [webhookKey]}, async (req, res) => {
   try {
     const event = req.body;
     const data = event.eventData || event;
@@ -135,13 +147,13 @@ exports.monnifyWebhook = onRequest({secrets: [defineSecret("MONNIFY_WEBHOOK_KEY"
 
     // Verify webhook signature if Monnify provides X-Monnify-Signature header
     const signature = req.get('X-Monnify-Signature') ?? '';
-    if (signature.isNotEmpty && process.env.MONNIFY_WEBHOOK_KEY) {
+    if (signature.length > 0 && webhookKey.value()) {
       const crypto = require('crypto');
-      const hmac = crypto.createHmac('sha256', MONNIFY_WEBHOOK_KEY);
+      const hmac = crypto.createHmac('sha256', webhookKey.value());
       hmac.update(JSON.stringify(event));
       const expectedSignature = hmac.digest('base64');
       if (expectedSignature !== signature) {
-        if (kDebugMode) console.warn('[Monnify webhook] signature verification FAILED');
+        console.warn('[Monnify webhook] signature verification FAILED');
         res.status(200).send('signature_invalid');
         return;
       }

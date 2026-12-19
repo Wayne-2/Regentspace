@@ -3,8 +3,12 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../navigator.dart';
 import '../service/auth_service.dart';
+import '../service/otp_service.dart';
+import '../service/monnify_service.dart';
+import '../service/monnify_error.dart';
+import '../service/app_notifications.dart';
+import 'login.dart';
 import '../service/user_repository.dart';
-import '../theme/app_theme.dart';
 
 /// Full verification screen — shows emailVerified status and lets the
 /// user resend the link or refresh.
@@ -25,6 +29,15 @@ class _VerificationpageState extends State<Verificationpage> {
   bool _checking = false;
   Timer? _pollTimer;
 
+  // OTP mode (Cloudflare Worker configured): user enters the emailed
+  // 6-digit code instead of tapping a Firebase link. The Worker marks
+  // users/{uid}.emailVerifiedOtp, which _checkOtpFlag()/the dashboard read.
+  bool _otpMode = false;
+  final TextEditingController _codeController = TextEditingController();
+  bool _verifying = false;
+  int _cooldown = 0;
+  Timer? _cooldownTimer;
+
   // Phone collection for Google users (phone not in Google API)
   final TextEditingController _phoneController = TextEditingController();
   bool _phoneSaving = false;
@@ -34,13 +47,31 @@ class _VerificationpageState extends State<Verificationpage> {
   void initState() {
     super.initState();
     _isVerified = FirebaseAuth.instance.currentUser?.emailVerified ?? false;
+    _otpMode = OtpService.isConfigured;
     if (widget.showPhonePrompt) {
       _phoneNeeded = true; // caller already knows phone missing
     } else {
       _checkPhoneNeeded();
     }
-    // Auto-poll every 3s so user doesn't have to tap manually
-    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) => _silentReload());
+    if (_otpMode && !_isVerified) {
+      _checkOtpFlag();
+    } else if (!_otpMode) {
+      // Legacy link flow: auto-poll so the user doesn't have to tap manually.
+      // (In OTP mode verification is confirmed synchronously by the code
+      // entry below — polling Firebase emailVerified would never flip.)
+      _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) => _silentReload());
+    }
+  }
+
+  Future<void> _checkOtpFlag() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final snap = await UserRepository.instance.getUser(uid);
+      if (snap.data()?['emailVerifiedOtp'] == true && mounted) {
+        setState(() => _isVerified = true);
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkPhoneNeeded() async {
@@ -54,7 +85,8 @@ class _VerificationpageState extends State<Verificationpage> {
   @override
   void dispose() {
     _pollTimer?.cancel();
-    _phoneController.dispose();
+    _cooldownTimer?.cancel();
+    _codeController.dispose();
     super.dispose();
   }
 
@@ -70,6 +102,7 @@ class _VerificationpageState extends State<Verificationpage> {
           final u = FirebaseAuth.instance.currentUser;
           if (u != null) await UserRepository.instance.touchLogin(u);
         } catch (_) {}
+        await _ensureVirtualAccount();
         _pollTimer?.cancel();
       }
     } catch (_) {}
@@ -89,6 +122,8 @@ class _VerificationpageState extends State<Verificationpage> {
           final u = FirebaseAuth.instance.currentUser;
           if (u != null) await UserRepository.instance.touchLogin(u);
         } catch (_) {}
+        await _ensureVirtualAccount();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Email verified ✓'), backgroundColor: Color(0xFF740690)),
         );
@@ -102,7 +137,7 @@ class _VerificationpageState extends State<Verificationpage> {
       if (!mounted) return;
       setState(() => _checking = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Check failed: $e'), backgroundColor: const Color(0xFF740690)),
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: const Color(0xFF740690)),
       );
     }
   }
@@ -117,15 +152,80 @@ class _VerificationpageState extends State<Verificationpage> {
       );
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
-      String msg = e.message ?? 'Could not resend';
-      if (e.code == 'too-many-requests') msg = 'Too many requests. Try again in a minute.';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: const Color(0xFF740690)),
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: const Color(0xFF740690)),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Resend failed: $e'), backgroundColor: const Color(0xFF740690)),
+        SnackBar(content: Text(friendlyAuthMessage(e)), backgroundColor: const Color(0xFF740690)),
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  String _friendly(Object e) => e is OtpException ? e.message : friendlyAuthMessage(e);
+
+  Future<void> _verifyOtpCode() async {
+    final code = _codeController.text.trim();
+    if (code.length != 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the 6-digit code from your email'), backgroundColor: Color(0xFF740690)),
+      );
+      return;
+    }
+    setState(() => _verifying = true);
+    try {
+      await OtpService.instance.verifyOtp(
+        email: widget.email,
+        purpose: 'verify',
+        code: code,
+        uid: FirebaseAuth.instance.currentUser?.uid,
+      );
+      if (!mounted) return;
+      setState(() => _isVerified = true);
+      try {
+        final u = FirebaseAuth.instance.currentUser;
+        if (u != null) await UserRepository.instance.touchLogin(u);
+      } catch (_) {}
+      await _ensureVirtualAccount();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Email verified ✓'), backgroundColor: Color(0xFF740690)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_friendly(e)), backgroundColor: const Color(0xFF740690)),
+      );
+    } finally {
+      if (mounted) setState(() => _verifying = false);
+    }
+  }
+
+  Future<void> _resendOtp() async {
+    setState(() => _sending = true);
+    try {
+      await OtpService.instance.sendOtp(email: widget.email, purpose: 'verify');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Verification code sent to ${widget.email}'), backgroundColor: const Color(0xFF740690)),
+      );
+      _cooldownTimer?.cancel();
+      setState(() => _cooldown = 30);
+      _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted) {
+          t.cancel();
+          return;
+        }
+        setState(() => _cooldown--);
+        if (_cooldown <= 0) t.cancel();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_friendly(e)), backgroundColor: const Color(0xFF740690)),
       );
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -163,69 +263,82 @@ class _VerificationpageState extends State<Verificationpage> {
       if (!mounted) return;
       setState(() => _phoneSaving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save phone: $e'), backgroundColor: const Color(0xFF740690)),
+        const SnackBar(content: Text("We couldn't save your phone number. Please try again."), backgroundColor: Color(0xFF740690)),
       );
     }
   }
 
+  bool _virtualAccountEnsured = false;
+
+  /// Email-signup users get their Monnify virtual account only *after*
+  /// verification (deferred from signup — unverified accounts must not
+  /// receive bank details). Idempotent within this page session.
+  Future<void> _ensureVirtualAccount() async {
+    if (_virtualAccountEnsured) return;
+    _virtualAccountEnsured = true;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      final existing = await MonnifyService.instance.getUserAccountsOnce(user.uid);
+      if (existing is List && existing.isNotEmpty) return;
+      final snap = await UserRepository.instance.getUser(user.uid);
+      final data = snap.data() ?? {};
+      var name = (data['username'] ?? user.displayName ?? user.email?.split('@').first ?? 'User').toString().trim();
+      if (name.isEmpty) name = 'User';
+      final doc = await MonnifyService.instance.createReservedAccount(
+        accountName: name,
+        customerEmail: user.email ?? widget.email,
+        customerName: name,
+        getAllAvailableBanks: true,
+      );
+      await AppNotifications.virtualAccountCreated(
+        bankName: (doc['primaryBankName'] ?? 'Monnify').toString(),
+        accountNumber: (doc['primaryAccountNumber'] ?? '').toString(),
+      );
+    } catch (e) {
+      debugPrint('Deferred virtual account creation failed:\n${monnifySupportReportFor(e)}');
+    }
+  }
+
+  Future<void> _signOutToLogin() async {
+    await AuthService().signOut();
+    if (!mounted) return;
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const Loginpage()));
+  }
+
   void _continue() {
-    // Allow continue even if not verified — dashboard will show banner
-    // But if verified we go straight. If phone still needed we block until saved.
+    // Hard gate: unverified users cannot enter the app (no skip anymore).
+    // Phone prompt (Google users) still blocks until saved.
     if (_phoneNeeded) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please add your phone number before continuing'), backgroundColor: Color(0xFF740690)),
       );
       return;
     }
-    if (_isVerified) {
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
-    } else {
-      // Unverified users can still continue — app shows persistent banner
-      showDialog(
-        context: context,
-        builder: (_) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          backgroundColor: Colors.white,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-          title: Text('Email not verified', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
-          content: Text('Your email ${widget.email} is not verified yet. You can continue but some features may be limited. We\'ve sent a verification link — check inbox/spam.\n\nContinue anyway?', textAlign: TextAlign.center, style: AppTextStyles.body(color: AppColors.textSecondary)),
-          actions: [
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                TextButton(
-                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                  onPressed: () => Navigator.pop(context),
-                  child: Text('Stay', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                ),
-                const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                TextButton(
-                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                  onPressed: () {
-                    Navigator.pop(context);
-                    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
-                  },
-                  child: Text('Continue', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                ),
-              ],
-            ),
-          ],
-        ),
+    if (!_isVerified) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please verify your email to continue'), backgroundColor: Color(0xFF740690)),
       );
+      return;
     }
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Hard gate: Android/system back must not slip past verification into
+    // any underlying app route. The only way out is verifying (→ app) or
+    // signing out (→ login).
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Color(0xFF740690)),
-          onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav())),
+          onPressed: _signOutToLogin,
         ),
         title: const Text('Verify your email', style: TextStyle(fontFamily: 'DMSans', color: Color(0xFF2E0342), fontWeight: FontWeight.w700)),
       ),
@@ -241,7 +354,7 @@ class _VerificationpageState extends State<Verificationpage> {
               decoration: BoxDecoration(
                 color: _isVerified ? const Color(0xFFE8F5E9) : const Color(0xFFFFF3E0),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: _isVerified ? const Color(0xFF4CAF50).withOpacity(0.3) : const Color(0xFFFF9800).withOpacity(0.3)),
+                border: Border.all(color: _isVerified ? const Color(0xFF4CAF50).withValues(alpha: 0.3) : const Color(0xFFFF9800).withValues(alpha: 0.3)),
               ),
               child: Row(
                 children: [
@@ -274,8 +387,12 @@ class _VerificationpageState extends State<Verificationpage> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          _isVerified ? 'Your email is confirmed. You\'re all set.' : 'We sent a verification link. Tap it in your inbox (check spam too). This page auto-checks every 3s.',
-                          style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withOpacity(0.6)),
+                          _isVerified
+                              ? 'Your email is confirmed. You\'re all set.'
+                              : _otpMode
+                                  ? 'Enter the 6-digit code we emailed you (check spam too).'
+                                  : 'We sent a verification link. Tap it in your inbox (check spam too). This page auto-checks every 3s.',
+                          style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withValues(alpha: 0.6)),
                         ),
                       ],
                     ),
@@ -286,31 +403,75 @@ class _VerificationpageState extends State<Verificationpage> {
             const SizedBox(height: 18),
 
             if (!_isVerified) ...[
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: _checking ? null : _checkNow,
-                  icon: _checking
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : const Icon(Icons.refresh, size: 18),
-                  label: Text(_checking ? 'Checking…' : 'I\'ve verified — check now', style: const TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w600)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF740690),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              if (_otpMode) ...[
+                TextField(
+                  controller: _codeController,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontFamily: 'DMSans', fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: 8, color: Color(0xFF2E0342)),
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: '••••••',
+                    hintStyle: const TextStyle(fontFamily: 'DMSans', fontSize: 22, color: Colors.grey, letterSpacing: 8),
+                    filled: true,
+                    fillColor: const Color(0xFFF7F7F7),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade300)),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade300)),
+                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF740690))),
                   ),
                 ),
-              ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _verifying ? null : _verifyOtpCode,
+                    icon: _verifying
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.verified_outlined, size: 18),
+                    label: Text(_verifying ? 'Verifying…' : 'Verify code', style: const TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w600)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF740690),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _checking ? null : _checkNow,
+                    icon: _checking
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.refresh, size: 18),
+                    label: Text(_checking ? 'Checking…' : 'I\'ve verified — check now', style: const TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w600)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF740690),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: _sending ? null : _resend,
+                  onPressed: _otpMode
+                      ? ((_sending || _cooldown > 0) ? null : _resendOtp)
+                      : (_sending ? null : _resend),
                   icon: _sending
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.send_outlined, size: 18),
-                  label: Text(_sending ? 'Sending…' : 'Resend verification email', style: const TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w600)),
+                  label: Text(
+                    _otpMode
+                        ? (_cooldown > 0 ? 'Resend code in ${_cooldown}s' : _sending ? 'Sending…' : 'Resend verification code')
+                        : (_sending ? 'Sending…' : 'Resend verification email'),
+                    style: const TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w600),
+                  ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: const Color(0xFF740690),
                     side: const BorderSide(color: Color(0xFF740690)),
@@ -322,8 +483,8 @@ class _VerificationpageState extends State<Verificationpage> {
               const SizedBox(height: 14),
               Center(
                 child: TextButton(
-                  onPressed: _continue,
-                  child: const Text('Skip for now — continue to app', style: TextStyle(fontFamily: 'DMSans', color: Colors.grey, fontSize: 13)),
+                  onPressed: _signOutToLogin,
+                  child: const Text('Sign out — use a different account', style: TextStyle(fontFamily: 'DMSans', color: Colors.grey, fontSize: 13)),
                 ),
               ),
             ] else ...[
@@ -351,7 +512,7 @@ class _VerificationpageState extends State<Verificationpage> {
                 decoration: BoxDecoration(
                   color: const Color(0xFFF3E5F5),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFF740690).withOpacity(0.15)),
+                  border: Border.all(color: const Color(0xFF740690).withValues(alpha: 0.15)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -366,7 +527,7 @@ class _VerificationpageState extends State<Verificationpage> {
                     const SizedBox(height: 6),
                     Text(
                       'Google doesn\'t share phone numbers. Please add yours so we can store it and create your virtual account correctly.',
-                      style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withOpacity(0.6)),
+                      style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withValues(alpha: 0.6)),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -406,6 +567,7 @@ class _VerificationpageState extends State<Verificationpage> {
             ],
           ],
         ),
+      ),
       ),
     );
   }

@@ -20,6 +20,19 @@ class BuildInfo {
   String? error;
   final DateTime createdAt;
 
+  // ── Preview / install metadata (captured from the submitted build JSON;
+  // null for builds submitted before this existed) ──
+  final String? packageName;
+  final String? version;
+  final String? primaryColorHex;
+  final String? accentColorHex;
+  final String? backgroundHex;
+  final String? iconBase64;
+
+  /// Subset of the submitted build JSON used to render the generated-app
+  /// preview: `{'screens': [...], 'theme': {...}}`.
+  final Map<String, dynamic>? previewData;
+
   BuildInfo({
     required this.buildId,
     required this.appName,
@@ -29,6 +42,13 @@ class BuildInfo {
     this.downloadUrl,
     this.error,
     DateTime? createdAt,
+    this.packageName,
+    this.version,
+    this.primaryColorHex,
+    this.accentColorHex,
+    this.backgroundHex,
+    this.iconBase64,
+    this.previewData,
   }) : createdAt = createdAt ?? DateTime.now();
 
   Map<String, dynamic> toMap() => {
@@ -40,6 +60,13 @@ class BuildInfo {
     'downloadUrl': downloadUrl,
     'error': error,
     'createdAt': createdAt.toIso8601String(),
+    'packageName': packageName,
+    'version': version,
+    'primaryColorHex': primaryColorHex,
+    'accentColorHex': accentColorHex,
+    'backgroundHex': backgroundHex,
+    'iconBase64': iconBase64,
+    'previewData': previewData,
   };
 
   factory BuildInfo.fromMap(Map<String, dynamic> m) => BuildInfo(
@@ -51,6 +78,15 @@ class BuildInfo {
     downloadUrl: m['downloadUrl'],
     error: m['error'],
     createdAt: DateTime.tryParse(m['createdAt'] ?? '') ?? DateTime.now(),
+    packageName: m['packageName'] as String?,
+    version: m['version'] as String?,
+    primaryColorHex: m['primaryColorHex'] as String?,
+    accentColorHex: m['accentColorHex'] as String?,
+    backgroundHex: m['backgroundHex'] as String?,
+    iconBase64: m['iconBase64'] as String?,
+    previewData: m['previewData'] is Map
+        ? Map<String, dynamic>.from(m['previewData'] as Map)
+        : null,
   );
 }
 
@@ -68,6 +104,46 @@ class BuildTracker {
   Future<void> init() async {
     _box = await Hive.openBox(_boxName);
     _loadBuilds();
+    await _verifyCompletedBuilds();
+  }
+
+  /// Completed builds live only on the build server; if it restarted or
+  /// redeployed, the APK is gone. Verify against the server so the UI shows
+  /// an in-app "no longer available" state instead of sending the user to a
+  /// browser page that says the build/app was not found.
+  Future<void> _verifyCompletedBuilds() async {
+    var changed = false;
+    for (final build in builds.value.where((b) => b.status == 'completed')) {
+      try {
+        final response = await http.get(Uri.parse('$kBuildServerUrl/status/${build.buildId}'));
+        if (response.statusCode == 404) {
+          build.status = 'failed';
+          build.error =
+              'APK no longer available on the build server (server restarted). Please rebuild to download again.';
+          build.downloadUrl = null;
+          changed = true;
+        }
+      } catch (e) {
+        debugPrint('[BuildTracker] verify ${build.buildId} failed: $e');
+      }
+    }
+    if (changed) {
+      await _saveBuilds();
+      builds.value = List<BuildInfo>.from(builds.value);
+    }
+  }
+
+  /// Clears all in-memory and persisted builds. Call on logout / user switch
+  /// so a different account never sees the previous user's builds or APKs.
+  Future<void> reset() async {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    builds.value = [];
+    try {
+      await _box?.clear();
+    } catch (e) {
+      debugPrint('[BuildTracker] reset clear failed: $e');
+    }
   }
 
   void _loadBuilds() {
@@ -127,12 +203,27 @@ class BuildTracker {
       }
     }
 
+    // Capture preview/install metadata from the submitted JSON so the
+    // dashboard can render the generated app's preview (icon, theme,
+    // screen texts) without re-asking the build server.
+    final appMap = buildJson['app'] as Map?;
+    final themeMap = buildJson['theme'] as Map?;
     final info = BuildInfo(
       buildId: buildId,
       appName: appName,
       appId: appId,
       status: 'building',
       downloadUrl: data['downloadUrl'],
+      packageName: appMap?['packageName'] as String?,
+      version: appMap?['version'] as String?,
+      primaryColorHex: themeMap?['primaryColor'] as String?,
+      accentColorHex: themeMap?['accentColor'] as String?,
+      backgroundHex: themeMap?['background'] as String?,
+      iconBase64: appMap?['iconBase64'] as String?,
+      previewData: <String, dynamic>{
+        'screens': buildJson['screens'],
+        'theme': buildJson['theme'],
+      },
     );
 
     builds.value = [info, ...builds.value];
@@ -183,6 +274,23 @@ class BuildTracker {
     for (final build in active) {
       try {
         final response = await http.get(Uri.parse('$kBuildServerUrl/status/${build.buildId}'));
+        if (response.statusCode == 404) {
+          // The server no longer knows this build (it restarted/redeployed
+          // and lost its in-memory state). Fail it in-app instead of
+          // polling forever — previously this loop silently ignored 404s
+          // and the build sat at "building" indefinitely.
+          debugPrint('[BuildTracker] ${build.buildId} not found on server (404) — marking failed');
+          build.status = 'failed';
+          build.error =
+              'Build not found on the build server — the server may have restarted. Please rebuild.';
+          build.downloadUrl = null;
+          await _saveBuilds();
+          builds.value = List<BuildInfo>.from(builds.value);
+          try {
+            await PushNotificationService.instance.dismissBuildProgressNotification(build.buildId);
+          } catch (_) {}
+          continue;
+        }
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body);
           final normalized = _normalizeStatus(data['status'] as String?);
@@ -218,7 +326,9 @@ class BuildTracker {
             } catch (_) {}
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('[BuildTracker] poll failed for ${build.buildId}: $e');
+      }
     }
   }
 
@@ -233,8 +343,11 @@ class BuildTracker {
     }
   }
 
-  /// Re-poll all active builds immediately (called on app resume)
+  /// Re-poll all active builds immediately (called on app resume).
+  /// Also re-verifies completed builds, whose APKs may have vanished
+  /// while the app was backgrounded (server restart/redeploy).
   Future<void> refreshActiveBuilds() async {
+    await _verifyCompletedBuilds();
     final active = builds.value.where((b) => b.status == 'building' || b.status == 'preparing').toList();
     if (active.isEmpty) return;
     _startPolling();

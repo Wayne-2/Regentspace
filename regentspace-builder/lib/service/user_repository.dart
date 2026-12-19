@@ -159,7 +159,7 @@ class UserRepository {
   Future<double> deriveWalletBalanceFromLedger() async {
     try {
       final snap = await _users.doc(FirebaseAuth.instance.currentUser?.uid ?? '').get();
-      final data = snap.data() as Map<String, dynamic>?;
+      final data = snap.data();
       final ledger = data?['ledger'] as List<dynamic>? ?? [];
       if (ledger.isEmpty) return 0.0;
       // Sum all debits and credits from the ledger

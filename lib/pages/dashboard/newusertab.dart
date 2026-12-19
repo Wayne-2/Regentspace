@@ -78,7 +78,7 @@ class UserList extends StatelessWidget {
             return ListView.builder(
               scrollDirection: Axis.horizontal,
               itemCount: 5,
-              itemBuilder: (_, __) => shimmerUserItem(),
+              itemBuilder: (_, _) => shimmerUserItem(),
             );
           }
           final db = dbSnap.data;
@@ -102,7 +102,7 @@ class UserList extends StatelessWidget {
                 return ListView.builder(
                   scrollDirection: Axis.horizontal,
                   itemCount: 5,
-                  itemBuilder: (_, __) => shimmerUserItem(),
+                  itemBuilder: (_, _) => shimmerUserItem(),
                 );
               }
 
@@ -180,8 +180,8 @@ Widget shimmerUserItem() {
     child: Column(
       children: [
         Shimmer.fromColors(
-          baseColor: const Color(0xFFEAC5F7).withOpacity(0.4),
-          highlightColor: const Color(0xFFEAC5F7).withOpacity(0.1),
+          baseColor: const Color(0xFFEAC5F7).withValues(alpha: 0.4),
+          highlightColor: const Color(0xFFEAC5F7).withValues(alpha: 0.1),
           child: Container(
             width: 44,
             height: 44,

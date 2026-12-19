@@ -46,16 +46,18 @@ class MonnifyConfig {
     return '';
   }
 
-  /// Set to true to call Monnify directly from app (sandbox only).
-  /// For prod, set false and use Firebase Functions proxy (see lib/service/monnify_service.dart).
+  /// True only in debug builds when explicitly enabled. A shipped app must never
+  /// call Monnify directly: doing so requires the API secret to be present on
+  /// the device, where it can be extracted.
   static bool get useDirect {
+    if (kReleaseMode) return false;
     final fs = _firestoreCache?['useDirect'];
     if (fs is bool) return fs;
     if (fs is String) return fs.toLowerCase() == 'true';
     // Fallback to dart-define only if Firestore not set
     const env = String.fromEnvironment('MONNIFY_USE_DIRECT');
     if (env.isNotEmpty) return env.toLowerCase() == 'true';
-    return true; // sandbox default
+    return false;
   }
 
   /// Cloud Function names when !useDirect
@@ -72,11 +74,14 @@ class MonnifyConfig {
   /// Note: at app start user is unauth before login, so read may fail with permission-denied
   /// if rules require auth. We retry after auth in `ensureConfigured()`.
   static Future<void> loadFromFirestore() async {
+    // Release builds go through the Railway proxy, which holds the credentials
+    // server-side. Never fetch (or cache) Monnify secrets on the device.
+    if (kReleaseMode) return;
     try {
       final snap = await FirebaseFirestore.instance.doc('config/monnify').get();
       if (snap.exists && snap.data() != null) {
         _firestoreCache = snap.data();
-        debugPrint('[MonnifyConfig] loaded from Firestore config/monnify: baseUrl=${baseUrl} contract=${contractCode.isEmpty ? "EMPTY" : contractCode.substring(0, contractCode.length.clamp(0, 8))}... useDirect=$useDirect apiKey=${apiKey.isEmpty ? "EMPTY" : "SET"}');
+        debugPrint('[MonnifyConfig] loaded from Firestore config/monnify: baseUrl=$baseUrl contract=${contractCode.isEmpty ? "EMPTY" : contractCode.substring(0, contractCode.length.clamp(0, 8))}... useDirect=$useDirect apiKey=${apiKey.isEmpty ? "EMPTY" : "SET"}');
         if (!isConfigured) {
           debugPrint('[MonnifyConfig] Firestore doc exists but missing fields — check apiKey/secretKey/contractCode are non-empty strings');
         }
@@ -101,7 +106,16 @@ class MonnifyConfig {
     }
   }
 
-  static bool get isConfigured => apiKey.isNotEmpty && secretKey.isNotEmpty && contractCode.isNotEmpty && baseUrl.isNotEmpty;
+  /// In proxy mode the server holds the credentials, so the app is always
+  /// considered configured; a missing server config surfaces as a clear error
+  /// from the Railway functions at call time.
+  static bool get isConfigured =>
+      useDirect
+          ? apiKey.isNotEmpty &&
+              secretKey.isNotEmpty &&
+              contractCode.isNotEmpty &&
+              baseUrl.isNotEmpty
+          : true;
 
   static void assertConfigured() {
     if (!isConfigured) {

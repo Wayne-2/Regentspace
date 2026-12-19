@@ -102,6 +102,7 @@ class _ElectricityScreenState extends State<ElectricityScreen> {
       final extras = transactions['extras'];
       if (mounted) {
         await AppNotifications.electricityPurchased(disco: _selectedDisco!);
+        if (!mounted) return;
         final msg = status == 'delivered' ? 'Electricity payment successful' : 'Electricity payment pending';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(extras != null && extras.toString().isNotEmpty
@@ -179,7 +180,7 @@ class _ElectricityScreenState extends State<ElectricityScreen> {
                       margin: const EdgeInsets.only(right: 8),
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       decoration: BoxDecoration(
-                        color: selected ? const Color(0xFF6C0090).withOpacity(0.1) : Colors.white,
+                        color: selected ? const Color(0xFF6C0090).withValues(alpha: 0.1) : Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: selected ? const Color(0xFF6C0090) : const Color(0xFFE0E0E0),

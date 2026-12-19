@@ -8,6 +8,10 @@ import 'app_tenant.dart';
 import 'monnify_config.dart';
 import 'user_repository.dart';
 
+void _log(Object? message) {
+  if (kDebugMode) debugPrint('$message');
+}
+
 /// Monnify + Firebase — single place for virtual accounts & disbursements.
 /// All Firestore writes scoped via AppTenant for multi-tenant isolation.
 class MonnifyService {
@@ -29,9 +33,9 @@ class MonnifyService {
     }
     final basic = base64Encode(utf8.encode('${MonnifyConfig.apiKey}:${MonnifyConfig.secretKey}'));
     final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/auth/login');
-    print('[Monnify] POST $uri');
+    _log('[Monnify] POST $uri');
     final res = await http.post(uri, headers: {'Authorization': 'Basic $basic'});
-    print('[Monnify] auth response ${res.statusCode}: ${res.body}');
+    _log('[Monnify] auth status ${res.statusCode}');
     if (res.statusCode != 200) throw Exception('Monnify auth failed ${res.statusCode}: ${res.body}');
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     final token = (body['responseBody']?['accessToken'] ?? body['accessToken']) as String?;
@@ -94,20 +98,20 @@ class MonnifyService {
     if (MonnifyConfig.useDirect) {
       final token = await _getAccessToken();
       final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v2/bank-transfer/reserved-accounts');
-      print('[Monnify] POST $uri payload=${jsonEncode(payload)}');
+      _log('[Monnify] POST $uri ref=${payload['accountReference']}');
       final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
-      print('[Monnify] create response ${res.statusCode}: ${res.body}');
+      _log('[Monnify] create status ${res.statusCode}');
       // Handle duplicate accountReference gracefully
       if (res.statusCode == 400 && res.body.toLowerCase().contains('accountreference') && res.body.toLowerCase().contains('exist')) {
-        print('[Monnify] duplicate ref $ref — fetching existing from Firestore');
+        _log('[Monnify] duplicate ref $ref — fetching existing from Firestore');
         final existing = await _tenant.monnifyAccounts(uid).limit(1).get();
-        if (existing.docs.isNotEmpty) return existing.docs.first.data()!;
+        if (existing.docs.isNotEmpty) return existing.docs.first.data();
         // Retry once with new timestamped ref
         final retryRef = 'REGENT_${uid}_${DateTime.now().millisecondsSinceEpoch}_R';
         final retryPayload = {...payload, 'accountReference': retryRef};
-        print('[Monnify] retry with $retryRef');
+        _log('[Monnify] retry with $retryRef');
         final retryRes = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(retryPayload));
-        print('[Monnify] retry response ${retryRes.statusCode}: ${retryRes.body}');
+        _log('[Monnify] retry status ${retryRes.statusCode}');
         if (retryRes.statusCode >= 200 && retryRes.statusCode < 300) {
           final retryDecoded = jsonDecode(retryRes.body) as Map<String, dynamic>;
           monnifyRes = (retryDecoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? retryDecoded;
@@ -116,11 +120,11 @@ class MonnifyService {
       }
       // Handle R42 — customer already has max reserved accounts
       if (res.statusCode == 400 && res.body.contains('R42')) {
-        print('[Monnify] R42 — customer limit reached, checking Firestore for existing account');
+        _log('[Monnify] R42 — customer limit reached, checking Firestore for existing account');
         final existing = await _tenant.monnifyAccounts(uid).limit(1).get();
         if (existing.docs.isNotEmpty) {
-          print('[Monnify] found existing account in Firestore');
-          return existing.docs.first.data()!;
+          _log('[Monnify] found existing account in Firestore');
+          return existing.docs.first.data();
         }
         // Also check monnify_reserved_accounts by email
         final reservedExisting = await _tenant.monnifyReservedAccounts
@@ -129,7 +133,7 @@ class MonnifyService {
             .get();
         if (reservedExisting.docs.isNotEmpty) {
           final doc = reservedExisting.docs.first.data();
-          print('[Monnify] found existing reserved account by email');
+          _log('[Monnify] found existing reserved account by email');
           // Mirror to user's monnifyAccounts for future reads
           await _tenant.monnifyAccounts(uid).doc(doc['accountReference'] as String).set(doc, SetOptions(merge: true));
           return doc;

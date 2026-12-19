@@ -1,33 +1,41 @@
-// import 'package:flutter_test/flutter_test.dart';
-// import 'package:regentspace/service/user_repository.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:regentspace/service/auth_service.dart';
 
-// void main() {
-//   group('UserRepository - Wallet Ledger', () {
-//     test('deriveWalletBalanceFromLedger returns double', () {
-//       // This test verifies the method signature and basic functionality
-//       // Actual Firestore integration tested separately
-//     });
-    
-//     test('watchWalletLedger returns a Stream', () {
-//       // Test that the method returns a Stream
-//     });
-    
-//     test('getRecentLedgerEntries returns a list', () async {
-//       // Test that the method returns a list
-//     });
-//   });
+void main() {
+  group('friendlyAuthMessage', () {
+    test('does not reveal whether an account exists', () {
+      final notFound = friendlyAuthMessage(
+        FirebaseAuthException(code: 'user-not-found'),
+      );
+      final wrongPassword = friendlyAuthMessage(
+        FirebaseAuthException(code: 'wrong-password'),
+      );
+      final invalidCredential = friendlyAuthMessage(
+        FirebaseAuthException(code: 'invalid-credential'),
+      );
 
-//   group('User Profile', () {
-//     test('saveUserProfile has correct signature', () {
-//       // Test the method exists and has correct signature
-//     });
-    
-//     test('saveEmailUser has correct signature', () {
-//       // Test the method exists and has correct signature
-//     });
-    
-//     test('hasOnboardingData returns bool', () async {
-//       // Test the method returns a boolean
-//     });
-//   });
-// }
+      expect(notFound, wrongPassword);
+      expect(wrongPassword, invalidCredential);
+      expect(notFound, contains('Incorrect email or password'));
+    });
+
+    test('maps recent-login and network failures', () {
+      expect(
+        friendlyAuthMessage(FirebaseAuthException(code: 'requires-recent-login')),
+        contains('log in again'),
+      );
+      expect(
+        friendlyAuthMessage(FirebaseAuthException(code: 'network-request-failed')),
+        contains('No internet connection'),
+      );
+    });
+
+    test('falls back safely for unknown errors', () {
+      expect(
+        friendlyAuthMessage(StateError('boom')),
+        'Something went wrong. Please try again.',
+      );
+    });
+  });
+}

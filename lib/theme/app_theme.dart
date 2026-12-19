@@ -26,6 +26,53 @@ class AppColors {
   static const error = Color(0xFFE53935);
 }
 
+/// Premium gradient + shadow tokens shared across the app (dashboard,
+/// generated-app preview, install sheets).
+abstract final class AppGradients {
+  /// Brand hero gradient — deep plum → violet.
+  static const LinearGradient primary = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF4E0666), Color(0xFF740690), Color(0xFF9C4DC4)],
+  );
+
+  static const LinearGradient primarySoft = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF6C0090), Color(0xFF9C4DC4)],
+  );
+
+  static const LinearGradient success = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF12B76A), Color(0xFF0D9229)],
+  );
+
+  /// Glossy highlight overlay for hero surfaces.
+  static const LinearGradient shine = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0x33FFFFFF), Color(0x00FFFFFF)],
+  );
+}
+
+/// Reusable soft elevation for premium cards.
+abstract final class AppShadows {
+  static const card = <BoxShadow>[
+    BoxShadow(color: Color(0x14000000), blurRadius: 18, offset: Offset(0, 6)),
+    BoxShadow(color: Color(0x0A000000), blurRadius: 4, offset: Offset(0, 1)),
+  ];
+
+  static const floating = <BoxShadow>[
+    BoxShadow(color: Color(0x26000000), blurRadius: 32, offset: Offset(0, 14)),
+    BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 3)),
+  ];
+
+  static const glowPrimary = <BoxShadow>[
+    BoxShadow(color: Color(0x4D740690), blurRadius: 24, offset: Offset(0, 8)),
+  ];
+}
+
 const String _font = 'DMSans';
 
 class AppTextStyles {

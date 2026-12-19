@@ -30,7 +30,7 @@ class Overview extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text('Money Point', style: TextStyle(color: Colors.white.withOpacity(0.95), fontSize: 13, fontWeight: FontWeight.w500)),
+              Text('Money Point', style: TextStyle(color: Colors.white.withValues(alpha: 0.95), fontSize: 13, fontWeight: FontWeight.w500)),
               const SizedBox(width: 8),
               SvgPicture.asset('assets/icons/copy.svg', width: 14, height: 14),
               const SizedBox(width: 6),
