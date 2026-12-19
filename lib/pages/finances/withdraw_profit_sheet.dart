@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../components/loadingpopup.dart';
+import '../../components/shine_button.dart';
 import '../../service/app_notifications.dart';
 import '../../service/monnify_config.dart';
 import '../../service/monnify_service.dart';
@@ -342,7 +343,7 @@ class _WithdrawProfitSheetState extends State<WithdrawProfitSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Withdraw Profit',
+                                'Withdraw Balance',
                                 style: AppTextStyles.headline(
                                   color: AppColors.textPrimary,
                                 ),
@@ -520,20 +521,12 @@ class _WithdrawProfitSheetState extends State<WithdrawProfitSheet> {
                         const SizedBox(height: 20),
                         SizedBox(
                           width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: _submitting ? null : _submit,
-                            child: _submitting
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      valueColor: AlwaysStoppedAnimation(
-                                        Colors.white,
-                                      ),
-                                    ),
-                                  )
-                                : const Text('Withdraw'),
+                          child: ShineButton(
+                            label: 'Withdraw',
+                            enabled: !_submitting,
+                            loading: _submitting,
+                            height: 52,
+                            onTap: _submit,
                           ),
                         ),
                       ],

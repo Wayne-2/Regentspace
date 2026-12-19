@@ -9,9 +9,11 @@ import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../theme/app_theme.dart';
+import '../../components/app_logo.dart';
 import '../../service/user_repository.dart';
 import '../../auth_page/verificationpage.dart';
 import '../../service/auth_service.dart';
+import '../../service/otp_service.dart';
 import '../../service/notification_store.dart';
 import '../../service/monnify_service.dart';
 import '../../service/monnify_config.dart';
@@ -21,6 +23,7 @@ import '../../components/newuserpage.dart';
 import '../../components/shareinvite.dart';
 import '../../pages/finances/all_recent_activity.dart';
 import 'newusertab.dart';
+import 'your_apps_section.dart';
 
 class Dashboard extends StatefulWidget {
   const Dashboard({super.key});
@@ -482,12 +485,7 @@ class _DashboardState extends State<Dashboard> {
                           top: -18,
                           child: Transform.rotate(
                             angle: 20 * 3.14159265359 / 180,
-                            child: Image.asset(
-                              'assets/logo.png',
-                              width: 140,
-                              height: 140,
-                              fit: BoxFit.contain,
-                            ),
+                            child: const AppLogo(size: 152, animate: false),
                           ),
                         ),
                       ],
@@ -501,6 +499,8 @@ class _DashboardState extends State<Dashboard> {
               // ── Publish to Play Store (shown once a build completes) ──
               const _PlayStoreUploadBanner(),
               const SizedBox(height: 16),
+              // ── Your generated apps: preview + install ──
+              const YourAppsSection(),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -550,7 +550,7 @@ class _VerificationBannerState extends State<_VerificationBanner> {
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
     final email = user?.email ?? '';
-    final isVerified = user?.emailVerified ?? true; // if no user, hide
+    final firebaseVerified = user?.emailVerified ?? true; // if no user, hide
 
     if (widget.uid == null || user == null) return const SizedBox.shrink();
 
@@ -559,6 +559,9 @@ class _VerificationBannerState extends State<_VerificationBanner> {
       builder: (context, snap) {
         final phone = (snap.data?.data()?['phone'] as String?)?.trim() ?? '';
         final needsPhone = phone.isEmpty;
+        // OTP-verified users (Worker-set flag) count as verified even
+        // though Firebase emailVerified remains false for them.
+        final isVerified = firebaseVerified || snap.data?.data()?['emailVerifiedOtp'] == true;
         // Hide if everything ok
         if (isVerified && !needsPhone) return const SizedBox.shrink();
 
@@ -604,12 +607,16 @@ class _VerificationBannerState extends State<_VerificationBanner> {
                           final messenger = ScaffoldMessenger.of(context);
                           setState(() => _sending = true);
                           try {
-                            await AuthService().sendEmailVerification();
+                            if (OtpService.isConfigured) {
+                              await OtpService.instance.sendOtp(email: email, purpose: 'verify');
+                            } else {
+                              await AuthService().sendEmailVerification();
+                            }
                             if (!mounted) return;
-                            messenger.showSnackBar(SnackBar(content: Text('Verification email sent to $email'), backgroundColor: const Color(0xFF740690)));
+                            messenger.showSnackBar(SnackBar(content: Text(OtpService.isConfigured ? 'Verification code sent to $email' : 'Verification email sent to $email'), backgroundColor: const Color(0xFF740690)));
                           } catch (e) {
                             if (!mounted) return;
-                            messenger.showSnackBar(SnackBar(content: Text('Resend failed: $e'), backgroundColor: const Color(0xFF740690)));
+                            messenger.showSnackBar(SnackBar(content: Text(e is OtpException ? e.message : 'Resend failed: $e'), backgroundColor: const Color(0xFF740690)));
                           } finally {
                             if (mounted) setState(() => _sending = false);
                           }
@@ -624,7 +631,14 @@ class _VerificationBannerState extends State<_VerificationBanner> {
                           final messenger = ScaffoldMessenger.of(context);
                           setState(() => _checking = true);
                           try {
-                            final v = await AuthService().reloadAndCheckVerified();
+                            final bool v;
+                            if (OtpService.isConfigured) {
+                              final uid = FirebaseAuth.instance.currentUser!.uid;
+                              final fresh = await UserRepository.instance.getUser(uid);
+                              v = fresh.data()?['emailVerifiedOtp'] == true;
+                            } else {
+                              v = await AuthService().reloadAndCheckVerified();
+                            }
                             if (!mounted) return;
                             if (v) {
                               try { await UserRepository.instance.touchLogin(FirebaseAuth.instance.currentUser!); } catch (_) {}
@@ -632,7 +646,7 @@ class _VerificationBannerState extends State<_VerificationBanner> {
                               messenger.showSnackBar(const SnackBar(content: Text('Email verified ✓'), backgroundColor: Color(0xFF740690)));
                               setState(() {});
                             } else {
-                              messenger.showSnackBar(const SnackBar(content: Text('Not verified yet — check inbox/spam'), backgroundColor: Color(0xFF740690)));
+                              messenger.showSnackBar(SnackBar(content: Text(OtpService.isConfigured ? 'Not verified yet — enter the code from your email on the verification page' : 'Not verified yet — check inbox/spam'), backgroundColor: const Color(0xFF740690)));
                             }
                           } finally {
                             if (mounted) setState(() => _checking = false);
@@ -1321,8 +1335,23 @@ class _BuildResultBannerState extends State<_BuildResultBanner> {
                     const SizedBox(width: 8),
                     GestureDetector(
                       onTap: () async {
-                        final url = Uri.parse('$kBuildServerUrl${latest.downloadUrl}');
-                        await launchUrl(url, mode: LaunchMode.externalApplication);
+                        final raw = latest.downloadUrl!;
+                        // downloadUrl is normally relative ('/download/…');
+                        // don't corrupt it if the server ever returns an
+                        // absolute URL.
+                        final url = raw.startsWith('http')
+                            ? Uri.parse(raw)
+                            : Uri.parse('$kBuildServerUrl$raw');
+                        final opened =
+                            await launchUrl(url, mode: LaunchMode.externalApplication);
+                        if (!opened && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  'Could not open the download link. The APK may no longer be on the build server — please rebuild.'),
+                            ),
+                          );
+                        }
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

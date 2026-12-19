@@ -566,6 +566,12 @@ class BuildGenerator {
       ..writeln('class $className extends StatelessWidget {')
       ..writeln('  const $className({super.key});')
       ..writeln()
+      // Class-level getter so helper methods (_serviceItem/_menuItem) can
+      // resolve `config` — build() only declares a local with this name.
+      // Without it the generated home/profile screens fail to compile
+      // ("The getter 'config' isn't defined for the type 'HomeScreen'").
+      ..writeln('  BuildConfig get config => BuildConfig.load();')
+      ..writeln()
       ..writeln('  @override')
       ..writeln('  Widget build(BuildContext context) {')
       ..writeln('    final config = BuildConfig.load();')

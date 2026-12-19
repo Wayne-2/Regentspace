@@ -57,6 +57,9 @@ dependencies:
   image_picker: ^1.1.2
   hive: ^2.2.3
   hive_flutter: ^1.1.0
+  dio: ^5.11.1
+  path_provider: ^2.1.6
+  open_filex: ^5.0.0
 
 
 dev_dependencies:
@@ -95,6 +98,7 @@ flutter:
     - assets/icons/Person.svg
     - assets/icons/Phone.svg
     - assets/logo.png
+    - assets/logo_premium.svg
     - assets/ads1.png
     - assets/ads2.png
     - assets/ads3.png

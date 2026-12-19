@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
@@ -95,6 +96,33 @@ class AuthService {
     if (user == null) throw FirebaseAuthException(code: 'no-current-user', message: 'No signed-in user');
     if (user.emailVerified) return;
     await user.sendEmailVerification();
+  }
+
+  /// Whether [user] may enter the app (verification gate).
+  ///
+  /// - Google users: always verified (Google asserts the email).
+  /// - Firebase link verification (`emailVerified`): verified.
+  /// - OTP verification: the Cloudflare Worker sets
+  ///   `users/{uid}.emailVerifiedOtp` in Firestore: verified.
+  ///
+  /// Returns false only on a *definitive* unverified result. If the
+  /// Firestore check itself fails (offline/timeout) it fails open
+  /// (returns true) so a network blip never bricks a legitimate user —
+  /// the check re-runs at the next cold start/login, and unverified
+  /// users reached this way still see the dashboard verification banner.
+  Future<bool> isVerifiedForAccess(User user) async {
+    if (user.providerData.any((p) => p.providerId == 'google.com')) return true;
+    if (user.emailVerified) return true;
+    if (user.email == null) return true;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .doc('users/${user.uid}')
+          .get()
+          .timeout(const Duration(seconds: 6));
+      return snap.data()?['emailVerifiedOtp'] == true;
+    } catch (_) {
+      return true;
+    }
   }
 
   /// Reload current user to get fresh emailVerified state

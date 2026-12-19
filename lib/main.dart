@@ -9,6 +9,8 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'auth_page/login.dart';
 import 'auth_page/networkerror.dart';
+import 'auth_page/verificationpage.dart';
+import 'service/auth_service.dart';
 import 'firebase_options.dart';
 import 'navigator.dart';
 import 'service/monnify_config.dart';
@@ -17,6 +19,7 @@ import 'service/build_tracker.dart';
 import 'service/app_notifications.dart';
 import 'service/notification_store.dart';
 import 'theme/app_theme.dart';
+import 'components/app_logo.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -184,15 +187,27 @@ class _LoadingpageState extends State<Loadingpage> {
   void _navigate() {
     if (!mounted || _navigated) return;
     _navigated = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      final hasSession = FirebaseAuth.instance.currentUser != null;
-      final destination = widget.firebaseOk == true
-          ? MaterialPageRoute(
-              builder: (_) => hasSession ? const RegentBottomNav() : const Loginpage(),
-            )
-          : MaterialPageRoute(builder: (_) => Networkerror(onRetry: widget.onRetry));
+      final user = FirebaseAuth.instance.currentUser;
+      final Route<dynamic> destination;
+      if (widget.firebaseOk != true) {
+        destination = MaterialPageRoute(builder: (_) => Networkerror(onRetry: widget.onRetry));
+      } else if (user == null) {
+        destination = MaterialPageRoute(builder: (_) => const Loginpage());
+      } else {
+        // Verification gate: signed-in but unverified email/password users
+        // go to the verification screen and cannot reach the app shell
+        // until verified (OTP flag or Firebase link). Google users exempt.
+        final verified = await AuthService().isVerifiedForAccess(user);
+        if (!mounted) return;
+        destination = MaterialPageRoute(
+          builder: (_) => verified
+              ? const RegentBottomNav()
+              : Verificationpage(email: user.email ?? ''),
+        );
+      }
       Navigator.of(context).pushReplacement(destination);
     });
   }
@@ -292,16 +307,7 @@ class _LoadingpageState extends State<Loadingpage> {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Container(
-                    decoration: const BoxDecoration(
-                      image: DecorationImage(
-                        fit: BoxFit.contain,
-                        image: AssetImage('assets/logo.png'),
-                      ),
-                    ),
-                    width: 134,
-                    height: 288,
-                  ),
+                  const AppLogo(size: 152, float: true),
                   const SizedBox(height: 50),
                   FittedBox(
                     fit: BoxFit.scaleDown,

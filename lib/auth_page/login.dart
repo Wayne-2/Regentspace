@@ -8,6 +8,7 @@ import 'createaccount.dart';
 import 'verificationpage.dart';
 import 'forgot_password.dart';
 import '../components/button.dart';
+import '../components/app_logo.dart';
 import '../components/inputarea.dart';
 import '../components/loadingpopup.dart';
 import '../components/text.dart';
@@ -82,8 +83,10 @@ class _LoginpageState extends State<Loginpage> {
       if (!mounted) return;
       Navigator.pop(context); // close loading
 
-      // Indicate verification status for email/password users (Google is already verified)
-      final isVerified = cred.user?.emailVerified ?? false;
+      // Verification gate (same rule as cold start): Firebase link flag,
+      // OTP Worker flag, or Google account. Unverified users are routed
+      // to the verification screen below — no "continue anyway".
+      final isVerified = await AuthService().isVerifiedForAccess(cred.user!);
       final needsPhone = await UserRepository.instance.needsPhone(cred.user!.uid);
       if (!isVerified || needsPhone) {
         _showMessage(isVerified ? 'Login successful! Please add your phone number.' : 'Login successful! ⚠️ Email not verified — check your inbox.');
@@ -99,7 +102,7 @@ class _LoginpageState extends State<Loginpage> {
             title: Text(!isVerified ? 'Email not verified' : 'Phone missing', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
             content: Text(
               !isVerified
-                  ? 'Your email ${cred.user?.email ?? email} is not verified. Tap Verify to resend/confirm, or Continue to use the app (a banner will remain until verified).'
+                  ? 'Your email ${cred.user?.email ?? email} is not verified. Verify it to continue into the app.'
                   : 'Your phone number is missing. Please add it to complete your profile.',
               textAlign: TextAlign.center,
               style: AppTextStyles.body(color: AppColors.textSecondary),
@@ -108,15 +111,19 @@ class _LoginpageState extends State<Loginpage> {
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-                  TextButton(
-                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
-                    },
-                    child: Text('Continue', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
-                  ),
+                  // "Continue anyway" only exists for the phone-number case
+                  // (already verified). Unverified users must verify first.
+                  if (isVerified) ...[
+                    const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
+                    TextButton(
+                      style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RegentBottomNav()));
+                      },
+                      child: Text('Continue', style: AppTextStyles.body(color: AppColors.primary).copyWith(fontWeight: FontWeight.w600)),
+                    ),
+                  ],
                   const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
                   TextButton(
                     style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: const RoundedRectangleBorder(), minimumSize: const Size(double.infinity, 48)),
@@ -279,16 +286,7 @@ class _LoginpageState extends State<Loginpage> {
           Positioned(
             right: -64,
             top: -25,
-            child: Container(
-              decoration: const BoxDecoration(
-                image: DecorationImage(
-                  fit: BoxFit.contain,
-                  image: AssetImage('assets/logo.png'),
-                ),
-              ),
-              width: 117,
-              height: 252,
-            ),
+            child: const AppLogo(size: 164),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),

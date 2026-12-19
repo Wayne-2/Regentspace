@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'monnify_config.dart';
+import 'monnify_error.dart';
 
 /// Monnify — single place for virtual accounts & disbursements.
 /// Pattern: app → (MonnifyConfig.useDirect ? Monnify REST directly : Railway Functions HTTP) → Monnify API.
@@ -238,18 +239,47 @@ class MonnifyService {
         await MonnifyConfig.ensureConfigured();
       }
       if (cc.isEmpty) {
-        throw Exception('Monnify contractCode missing — doc config/monnify not found or empty. Ensure --dart-define MONNIFY_* are set or configure via Railway env vars.');
+        throw MonnifyException.local(
+          operation: 'createReservedAccount',
+          message: 'Monnify contractCode missing — doc config/monnify not found or empty. Ensure --dart-define MONNIFY_* are set or configure via Railway env vars.',
+          requestContext: {'contractCode': cc},
+        );
       }
+    }
+
+    // Monnify rejects blank accountName/customerEmail/customerName (400
+    // "must not be blank"). Callers such as the manual create button in
+    // finance.dart pass none of them, so fall back to the signed-in user —
+    // the behaviour the parameter docs always promised.
+    final currentUser = FirebaseAuth.instance.currentUser;
+    final resolvedEmail = (customerEmail ?? '').trim().isNotEmpty
+        ? customerEmail!.trim()
+        : (currentUser?.email ?? '').trim();
+    final emailPrefix = resolvedEmail.contains('@') ? resolvedEmail.split('@').first : '';
+    final resolvedName = (customerName ?? '').trim().isNotEmpty
+        ? customerName!.trim()
+        : ((currentUser?.displayName ?? '').trim().isNotEmpty ? currentUser!.displayName!.trim() : emailPrefix);
+    final resolvedAccountName = (accountName ?? '').trim().isNotEmpty ? accountName!.trim() : resolvedName;
+    if (resolvedEmail.isEmpty || resolvedName.isEmpty || resolvedAccountName.isEmpty) {
+      throw MonnifyException.local(
+        operation: 'createReservedAccount',
+        message: 'Missing customer email/name — sign in and complete your profile, then retry.',
+        requestContext: {
+          'customerEmail': resolvedEmail,
+          'customerName': resolvedName,
+          'accountName': resolvedAccountName,
+        },
+      );
     }
 
     final ref = (accountReference ?? 'REGENT_${DateTime.now().millisecondsSinceEpoch}').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final payload = {
       'accountReference': ref,
-      'accountName': (accountName ?? '').trim(),
+      'accountName': resolvedAccountName,
       'currencyCode': currencyCode,
       'contractCode': cc,
-      'customerEmail': (customerEmail ?? '').trim(),
-      'customerName': (customerName ?? '').trim(),
+      'customerEmail': resolvedEmail,
+      'customerName': resolvedName,
       'getAllAvailableBanks': getAllAvailableBanks,
       if (bvn != null && bvn.isNotEmpty) 'bvn': bvn,
       if (nin != null && nin.isNotEmpty) 'nin': nin,
@@ -279,9 +309,9 @@ class MonnifyService {
           final primaryRetry = accountsRetry.isNotEmpty ? (accountsRetry.first as Map).cast<String, dynamic>() : <String, dynamic>{};
           return {
             'accountReference': monnifyRes['accountReference'] ?? retryRef,
-            'accountName': monnifyRes['accountName'] ?? (accountName ?? '').trim(),
-            'customerEmail': (customerEmail ?? '').trim(),
-            'customerName': (accountName ?? '').trim(),
+            'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
+            'customerEmail': resolvedEmail,
+            'customerName': resolvedName,
             'currencyCode': currencyCode,
             'contractCode': cc,
             'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
@@ -298,17 +328,24 @@ class MonnifyService {
             'updatedAt': DateTime.now().toIso8601String(),
           };
         }
-        throw Exception('Monnify create retry failed ${retryRes.statusCode}: ${retryRes.body}');
+        throw MonnifyException.fromHttp(
+          operation: 'createReservedAccount (retry)',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v2/bank-transfer/reserved-accounts',
+          statusCode: retryRes.statusCode,
+          body: retryRes.body,
+          requestContext: retryPayload,
+        );
       }
       if (res.statusCode == 422 && res.body.toLowerCase().contains('cannot reserve more than')) {
-        _log('[Monnify] customer "${customerEmail ?? ''} already has reserved account — returning existing info from response');
+        _log('[Monnify] customer "$resolvedEmail already has reserved account — returning existing info from response');
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
         monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
         return {
           'accountReference': monnifyRes['accountReference'] ?? ref,
-          'accountName': monnifyRes['accountName'] ?? (accountName ?? '').trim(),
-          'customerEmail': (customerEmail ?? '').trim(),
-          'customerName': (accountName ?? '').trim(),
+          'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
+          'customerEmail': resolvedEmail,
+          'customerName': resolvedName,
           'currencyCode': currencyCode,
           'contractCode': cc,
           'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
@@ -327,10 +364,18 @@ class MonnifyService {
       }
       final decoded = jsonDecode(res.body) as Map<String, dynamic>;
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        String hint = '';
-        if (res.statusCode == 401) hint = ' → FIX: sandbox keys only work with https://sandbox.monnify.com, live keys only with https://api.monnify.com. Check baseUrl matches where you copied apiKey/secretKey. Trim spaces.';
-        if (res.statusCode == 400 && res.body.toLowerCase().contains('contract')) hint = ' → FIX: contractCode invalid/empty. Copy exactly from Monnify Dashboard → Settings → Contract Code (e.g. 1234567890), no spaces, must belong to same environment as baseUrl.';
-        throw Exception('Monnify create failed ${res.statusCode}: ${res.body}$hint | payload=${jsonEncode(payload)}');
+        String? hint;
+        if (res.statusCode == 401) hint = 'Sandbox keys only work with https://sandbox.monnify.com, live keys only with https://api.monnify.com. Check baseUrl matches where the apiKey/secretKey were copied from. Trim spaces.';
+        if (res.statusCode == 400 && res.body.toLowerCase().contains('contract')) hint = 'contractCode may be invalid/empty. Copy it exactly from Monnify Dashboard → Settings → Contract Code, no spaces, from the same environment (sandbox/live) as baseUrl.';
+        throw MonnifyException.fromHttp(
+          operation: 'createReservedAccount',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v2/bank-transfer/reserved-accounts',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+          hint: hint,
+        );
       }
       monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
     } else {
@@ -341,7 +386,18 @@ class MonnifyService {
       final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
       _log('[Monnify] create $ref → ${res.statusCode} ${res.body}');
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw Exception('Monnify create failed ${res.statusCode}: ${res.body} | payload=${jsonEncode(payload)}');
+        // Railway wraps any error thrown by the proxy function as HTTP 502
+        // with body {"error":"Monnify 400: ..."}. MonnifyException.fromHttp
+        // unwraps that so the real Monnify status/code/message (and a
+        // copyable support report) reach the UI instead of an opaque 502.
+        throw MonnifyException.fromHttp(
+          operation: 'createReservedAccount',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v2/bank-transfer/reserved-accounts (via Railway proxy monnifyCreateReservedAccount)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+        );
       }
       monnifyRes = jsonDecode(res.body)['responseBody'] as Map? ?? jsonDecode(res.body);
     }
@@ -353,9 +409,9 @@ class MonnifyService {
 
     return {
       'accountReference': monnifyRes['accountReference'] ?? ref,
-      'accountName': monnifyRes['accountName'] ?? (accountName ?? '').trim(),
-      'customerEmail': (customerEmail ?? '').trim(),
-      'customerName': (accountName ?? '').trim(),
+      'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
+      'customerEmail': resolvedEmail,
+      'customerName': resolvedName,
       'currencyCode': currencyCode,
       'contractCode': cc,
       'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
@@ -388,26 +444,44 @@ class MonnifyService {
   // ---------------------------------------------------------------------------
   // GET AVAILABLE BANKS FROM MONNIFY
   // ---------------------------------------------------------------------------
+  /// Monnify banks payloads arrive in several shapes depending on the path:
+  /// direct API → `{"responseBody":{"content":[...]}}`, Railway proxy →
+  /// bare `[...]` (the proxy returns `responseBody` unwrapped). Accept all
+  /// of them instead of casting the body to a Map (which threw on the
+  /// proxy's bare-array response).
+  List<Map<String, dynamic>> _parseBankList(dynamic decoded) {
+    dynamic list;
+    if (decoded is List) {
+      list = decoded;
+    } else if (decoded is Map) {
+      final responseBody = decoded['responseBody'];
+      if (responseBody is List) {
+        list = responseBody;
+      } else if (responseBody is Map) {
+        list = responseBody['content'];
+      }
+      list ??= decoded['content'];
+    }
+    if (list is! List) return [];
+    return list.whereType<Map>().map((entry) => entry.cast<String, dynamic>()).toList();
+  }
+
   Future<List<Map<String, dynamic>>> getBanks() async {
     if (MonnifyConfig.useDirect) {
       final token = await _getAccessToken();
       final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/bank-transfer/banks');
       final res = await http.get(uri, headers: _bearerHeaders(token));
       if (res.statusCode != 200) throw Exception('Monnify getBanks ${res.statusCode}: ${res.body}');
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      final content = (body['responseBody']?['content'] as List?) ?? [];
-      return content.cast<Map<String, dynamic>>();
+      return _parseBankList(jsonDecode(res.body));
     } else {
       // --- RAILWAY MIGRATION SECTION START ---
       // Replace FirebaseFunctions.instance.httpsCallable(MonnifyConfig.fnGetBanks)
       final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
       final uri = Uri.parse('$railwayBase/monnifyGetBanks');
       final res = await http.get(uri, headers: await _proxyHeaders());
-      _log('[Monnify] getBanks → ${res.statusCode} ${res.body}');
+      _log('[Monnify] getBanks → ${res.statusCode} ${res.body.length > 500 ? '${res.body.substring(0, 500)}…' : res.body}');
       if (res.statusCode != 200) throw Exception('Monnify getBanks failed ${res.statusCode}: ${res.body}');
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      final content = (body['responseBody']?['content'] as List?) ?? [];
-      return content.cast<Map<String, dynamic>>();
+      return _parseBankList(jsonDecode(res.body));
       // --- RAILWAY MIGRATION SECTION END ---
     }
   }

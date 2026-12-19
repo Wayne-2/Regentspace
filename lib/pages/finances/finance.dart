@@ -8,11 +8,14 @@ import '../../components/loadingpopup.dart';
 import '../../components/recent_activities.dart';
 import '../../service/app_notifications.dart';
 import '../../service/monnify_service.dart';
+import '../../service/monnify_error.dart';
+import '../../components/monnify_error_sheet.dart';
 import '../../service/user_repository.dart';
 import 'managerates.dart';
 import 'monitor_interest.dart';
 import 'all_recent_activity.dart';
 import 'withdraw_profit_sheet.dart';
+import 'balance_page.dart';
 
 class Finances extends StatefulWidget {
   const Finances({super.key});
@@ -163,15 +166,15 @@ class _FinancesState extends State<Finances> {
         SnackBar(content: Text('Virtual account created: $bank • $acct'), backgroundColor: AppColors.primary),
       );
     } catch (e) {
-      debugPrint('[Monnify] manual create failed: $e');
+      debugPrint('[Monnify] manual create failed:\n${monnifySupportReportFor(e)}');
       if (!mounted) return;
       navigator.pop();
       await AppNotifications.virtualAccountFailed();
-      messenger.showSnackBar(SnackBar(
-        content: Text('Failed: $e', style: AppTextStyles.body(color: Colors.white)),
-        backgroundColor: AppColors.error,
-        duration: const Duration(seconds: 4),
-      ));
+      if (!mounted) return;
+      // Show the full Monnify error (status, response code/message,
+      // endpoint, sanitized request, raw body) with a copy button the
+      // user can forward verbatim to the Monnify integration team.
+      showMonnifyErrorSheet(context, e);
     }
   }
 
@@ -417,7 +420,7 @@ class _FinancesState extends State<Finances> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text('Monitor Interest', style: AppTextStyles.label(color: AppColors.textPrimary)),
+                                      Text('Interests', style: AppTextStyles.label(color: AppColors.textPrimary)),
                                       const SizedBox(height: 1),
                                       Text('Earnings tracker', style: AppTextStyles.caption(color: AppColors.textTertiary)),
                                     ],
@@ -520,7 +523,14 @@ class _FinanceSummaryCard extends StatelessWidget {
                         Container(width: 1, height: 32, color: AppColors.primaryLight),
                         Expanded(child: _tile("Today's Earnings", _money(todayEarnings))),
                         Container(width: 1, height: 32, color: AppColors.primaryLight),
-                        Expanded(child: _tile("Withdrawal Balance", _money(available))),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(builder: (_) => const BalancePage()),
+                            ),
+                            child: _tile("Balance", _money(available)),
+                          ),
+                        ),
                       ],
                     ),
                   ],

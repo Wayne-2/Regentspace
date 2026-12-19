@@ -116,7 +116,7 @@ class _MonitorInterestPageState extends State<MonitorInterestPage> {
         scrolledUnderElevation: 0,
         backgroundColor: Colors.white,
         centerTitle: true,
-        title: Text("Monitor Interest", style: AppTextStyles.headline(color: AppColors.textPrimary)),
+        title: Text("Interests", style: AppTextStyles.headline(color: AppColors.textPrimary)),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_rounded, size: 18, color: AppColors.textPrimary),
           onPressed: () => Navigator.pop(context),

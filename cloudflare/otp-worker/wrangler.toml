@@ -1,0 +1,13 @@
+# RegentSpace OTP Worker — deploy with: npx wrangler deploy
+# Secrets (never commit): wrangler secret put RESEND_API_KEY / OTP_PEPPER / FIREBASE_SERVICE_ACCOUNT_JSON
+name = "regentspace-otp"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "regentsspace"
+# Must be an address on a domain verified in Resend, e.g. "RegentSpace <noreply@regentspace.com>"
+OTP_FROM_EMAIL = "RegentSpace <noreply@YOUR_VERIFIED_DOMAIN>"
+# Firebase web API key — Firebase Console → Project settings → Your apps → Web app → apiKey
+# (same value as in lib/firebase_options.dart)
+FIREBASE_API_KEY = "PASTE_YOUR_FIREBASE_WEB_API_KEY"

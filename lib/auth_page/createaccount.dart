@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/svg.dart';
 import 'login.dart';
 import '../components/button.dart';
+import '../components/app_logo.dart';
 import '../components/inputarea.dart';
 import '../components/loadingpopup.dart';
 import '../components/text.dart';
@@ -14,6 +15,9 @@ import '../service/auth_service.dart';
 import '../service/messaging_service.dart';
 import '../service/app_notifications.dart';
 import '../service/monnify_service.dart';
+import '../service/otp_service.dart';
+import '../service/monnify_error.dart';
+import '../components/monnify_error_sheet.dart';
 import '../service/user_repository.dart';
 
 class Createaccountpage extends StatefulWidget {
@@ -112,14 +116,19 @@ class _CreateaccountpageState extends State<Createaccountpage> {
           // Don't abort signup — auth succeeded, user can retry phone in profile
         }
       }
-      // Send verification email — this is what marks emailVerified=true after user clicks link
+      // Send verification: emailed OTP code when the OTP Worker is
+      // configured, otherwise the classic Firebase verification link.
       try {
-        await cred.user?.sendEmailVerification();
-        if (kDebugMode) debugPrint('[CreateAccount] verification email sent to $email');
+        if (OtpService.isConfigured) {
+          await OtpService.instance.sendOtp(email: email, purpose: 'verify');
+          if (kDebugMode) debugPrint('[CreateAccount] OTP verification code sent to $email');
+        } else {
+          await cred.user?.sendEmailVerification();
+          if (kDebugMode) debugPrint('[CreateAccount] verification email sent to $email');
+        }
         await AppNotifications.emailVerificationSent(email: email);
       } catch (e) {
-        debugPrint('sendEmailVerification failed: $e');
-        if (kDebugMode) debugPrint('Verify email send failed (non-blocking): $e');
+        debugPrint('Verification send failed (non-blocking): $e');
       }
       // Full-time push: congrats notification + keep topics alive
       await AppNotifications.welcomeFirstTime(user: cred.user, fallbackName: username);
@@ -129,67 +138,21 @@ class _CreateaccountpageState extends State<Createaccountpage> {
       final isVerified = cred.user?.emailVerified ?? false;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(isVerified ? 'Account created! Email already verified.' : 'Account created! Verification email sent to $email — check inbox/spam.'),
+          content: Text(isVerified
+              ? 'Account created! Email already verified.'
+              : OtpService.isConfigured
+                  ? 'Account created! Verification code sent to $email — check inbox/spam.'
+                  : 'Account created! Verification email sent to $email — check inbox/spam.'),
           backgroundColor: const Color(0xFF740690),
           duration: const Duration(seconds: 4),
         ),
       );
-      // Auto-create Monnify virtual account (all banks) on first-time signup
-      if (cred.user != null) {
-        // Check existing to avoid duplicates (e.g. retry)
-        try {
-          final existing = await MonnifyService.instance.getUserAccountsOnce(cred.user!.uid);
-          if (existing.isEmpty) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Virtual account is being created...'), backgroundColor: Color(0xFF740690), duration: Duration(seconds: 3)),
-              );
-            }
-            try {
-              final doc = await MonnifyService.instance.createReservedAccount(
-                accountName: username,
-                customerEmail: email,
-                customerName: username,
-                getAllAvailableBanks: true,
-              );
-              debugPrint('[Monnify] virtual account result: $doc');
-              if (mounted) {
-                final bank = (doc['primaryBankName'] ?? 'bank').toString();
-                final acct = (doc['primaryAccountNumber'] ?? '').toString();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      acct.isEmpty ? 'Your virtual account is ready.' : 'Virtual account ready: $bank • $acct',
-                      style: const TextStyle(fontFamily: 'DMSans'),
-                    ),
-                    backgroundColor: const Color(0xFF740690),
-                    duration: const Duration(seconds: 5),
-                  ),
-                );
-              }
-              await AppNotifications.virtualAccountCreated(bankName: (doc['primaryBankName'] ?? 'Monnify').toString(), accountNumber: (doc['primaryAccountNumber'] ?? '').toString());
-            } catch (e) {
-              debugPrint('Auto virtual account failed: $e');
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                  content: Text("We couldn't set up your virtual account right now. You can retry from your profile later.", style: TextStyle(fontFamily: 'DMSans')),
-                  backgroundColor: Colors.orange,
-                  duration: Duration(seconds: 6),
-                ));
-              }
-            }
-          }
-        } catch (e) {
-          debugPrint('Check existing accounts failed: $e');
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text("We couldn't check your account status. Please try again.", style: TextStyle(fontFamily: 'DMSans')),
-              backgroundColor: Colors.orange,
-              duration: Duration(seconds: 5),
-            ));
-          }
-        }
-      }
+      // NOTE: the Monnify virtual account is intentionally NOT created
+      // here. Email/password users are unverified at this point, so
+      // creation is deferred to Verificationpage._ensureVirtualAccount(),
+      // which runs only after OTP/link verification succeeds. (Google
+      // sign-ups below are verified immediately and keep their inline
+      // auto-create.)
       if (!mounted) return;
       await Future.delayed(const Duration(milliseconds: 600));
       if (!mounted) return;
@@ -282,12 +245,19 @@ class _CreateaccountpageState extends State<Createaccountpage> {
               }
               await AppNotifications.virtualAccountCreated(bankName: (doc['primaryBankName'] ?? 'Monnify').toString(), accountNumber: (doc['primaryAccountNumber'] ?? '').toString());
             } catch (e) {
-              debugPrint('Auto virtual account failed (google): $e');
+              debugPrint('Auto virtual account failed (google):\n${monnifySupportReportFor(e)}');
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                  content: Text("We couldn't set up your virtual account right now. You can retry from your profile later.", style: TextStyle(fontFamily: 'DMSans')),
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: const Text("We couldn't set up your virtual account right now. You can retry from your profile later.", style: TextStyle(fontFamily: 'DMSans')),
                   backgroundColor: Colors.orange,
-                  duration: Duration(seconds: 6),
+                  duration: const Duration(seconds: 8),
+                  action: SnackBarAction(
+                    label: 'Details',
+                    textColor: Colors.white,
+                    onPressed: () {
+                      if (mounted) showMonnifyErrorSheet(context, e);
+                    },
+                  ),
                 ));
               }
             }
@@ -345,16 +315,7 @@ class _CreateaccountpageState extends State<Createaccountpage> {
           Positioned(
             right: -64,
             top: -25,
-            child: Container(
-              decoration: const BoxDecoration(
-                image: DecorationImage(
-                  fit: BoxFit.contain,
-                  image: AssetImage('assets/logo.png'),
-                ),
-              ),
-              width: 117,
-              height: 252,
-            ),
+            child: const AppLogo(size: 164),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
