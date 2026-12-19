@@ -1,20 +1,27 @@
 // Monnify proxy as a Railway service (Bun). Keeps Monnify secrets off the device.
 // Env: MONNIFY_API_KEY, MONNIFY_SECRET_KEY, MONNIFY_CONTRACT_CODE, MONNIFY_BASE_URL,
-//      MONNIFY_WEBHOOK_KEY (webhook signature), FUNCTIONS_ADMIN_KEY (enables /monnifyDisburse)
-import { createHmac, timingSafeEqual } from "node:crypto";
+//      MONNIFY_WEBHOOK_KEY (webhook signature), FUNCTIONS_ADMIN_KEY (enables /monnifyDisburse),
+//      MONNIFY_MERCHANT_BVN / MONNIFY_MERCHANT_NIN (11 digits, attached to reserved accounts),
+//      FIREBASE_PROJECT_ID (default regentsspace), FIREBASE_SERVICE_ACCOUNT_JSON (webhook persistence)
+// Client routes require a Firebase ID token (Authorization: Bearer ...).
+import { createHmac, createPublicKey, createSign, createVerify, timingSafeEqual } from "node:crypto";
 
 const env = process.env;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 class HttpError extends Error {
-  constructor(public status: number, msg: string) { super(msg); }
+  constructor(public status: number, msg: string, public extra: Record<string, unknown> = {}, public code = "") { super(msg); }
 }
+const log = (evt: string, data: Record<string, unknown> = {}) =>
+  console.log(JSON.stringify({ evt, ts: new Date().toISOString(), ...data }));
+const trim = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
 
 function creds() {
-  const { MONNIFY_API_KEY: apiKey, MONNIFY_SECRET_KEY: secretKey, MONNIFY_CONTRACT_CODE: contractCode, MONNIFY_BASE_URL } = env;
-  if (!apiKey || !secretKey || !MONNIFY_BASE_URL) throw new HttpError(500, "Monnify credentials not configured");
-  return { apiKey, secretKey, contractCode: contractCode ?? "", baseUrl: MONNIFY_BASE_URL.replace(/\/$/, "") };
+  const apiKey = trim(env.MONNIFY_API_KEY), secretKey = trim(env.MONNIFY_SECRET_KEY);
+  const contractCode = trim(env.MONNIFY_CONTRACT_CODE), base = trim(env.MONNIFY_BASE_URL);
+  if (!apiKey || !secretKey || !base) throw new HttpError(500, "Monnify credentials not configured", {}, "not_configured");
+  return { apiKey, secretKey, contractCode, baseUrl: base.replace(/\/$/, "") };
 }
 
 let cached = { token: "", exp: 0 };
@@ -39,17 +46,83 @@ async function monnify(method: "GET" | "POST", path: string, payload?: unknown) 
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   const text = await res.text();
-  if (!res.ok) throw new HttpError(502, `Monnify ${res.status}: ${text}`);
+  if (!res.ok) {
+    let p: any = {};
+    try { p = JSON.parse(text); } catch {}
+    log("monnify_error", { path, status: res.status, responseCode: p.responseCode });
+    if (res.status === 422 && /cannot reserve more than/i.test(String(p.responseMessage ?? "")))
+      throw new HttpError(409, "Customer already has a reserved account", { monnifyStatus: 422, monnifyResponseCode: p.responseCode, monnifyResponseMessage: p.responseMessage }, "account_exists");
+    throw new HttpError(res.status, text, { monnify: p }, "monnify_error");
+  }
   const data = JSON.parse(text);
   return data.responseBody || data;
+}
+
+
+// --- Firebase ID token verification (RS256 against Google's public keys) ---
+let jwks: any[] = [], jwksExp = 0;
+const b64u = (v: string) => Buffer.from(v, "base64url");
+async function firebaseUid(req: Request): Promise<string> {
+  const h = req.headers.get("authorization") ?? "";
+  if (!h.startsWith("Bearer ")) throw new HttpError(401, "Authentication required or invalid.", {}, "unauthenticated");
+  const bad = () => new HttpError(401, "Authentication required or invalid.", {}, "unauthenticated");
+  const parts = h.slice(7).trim().split(".");
+  if (parts.length !== 3) throw bad();
+  let header: any, payload: any;
+  try { header = JSON.parse(b64u(parts[0]).toString()); payload = JSON.parse(b64u(parts[1]).toString()); } catch { throw bad(); }
+  const project = trim(env.FIREBASE_PROJECT_ID) || "regentsspace";
+  const now = Math.floor(Date.now() / 1000);
+  if (header.alg !== "RS256" || typeof header.kid !== "string") throw bad();
+  if (payload.iss !== `https://securetoken.google.com/${project}` || payload.aud !== project) throw bad();
+  if (!payload.sub || !payload.exp || payload.exp <= now || payload.iat > now + 300) throw bad();
+  if (Date.now() > jwksExp) {
+    const r = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
+    if (!r.ok) throw new HttpError(502, "Could not load Firebase signing keys");
+    jwks = ((await r.json()) as any).keys ?? [];
+    const m = /max-age=(\d+)/i.exec(r.headers.get("cache-control") ?? "");
+    jwksExp = Date.now() + Math.max(m ? Number(m[1]) : 3600, 60) * 1000;
+  }
+  const jwk = jwks.find((k) => k.kid === header.kid && k.kty === "RSA");
+  if (!jwk) throw bad();
+  const ok = createVerify("RSA-SHA256").update(`${parts[0]}.${parts[1]}`).verify(createPublicKey({ key: jwk, format: "jwk" }), b64u(parts[2]));
+  if (!ok) throw bad();
+  log("auth_ok", { uid: payload.sub });
+  return String(payload.sub);
 }
 
 // Clients post the payload directly; also accept a { data: {...} } wrapper.
 const unwrap = (b: any) => (b && typeof b.data === "object" && b.data ? b.data : b ?? {});
 
 const routes: Record<string, (b: any, req: Request) => Promise<unknown>> = {
-  monnifyCreateReservedAccount: (b) =>
-    monnify("POST", "/api/v2/bank-transfer/reserved-accounts", { ...b, contractCode: b.contractCode || creds().contractCode }),
+  monnifyCreateReservedAccount: (b) => {
+    const cfg = creds();
+    const p: Record<string, any> = {
+      accountReference: trim(b.accountReference),
+      accountName: trim(b.accountName),
+      currencyCode: trim(b.currencyCode) || "NGN",
+      contractCode: trim(b.contractCode) || cfg.contractCode,
+      customerEmail: trim(b.customerEmail),
+      customerName: trim(b.customerName),
+      getAllAvailableBanks: b.getAllAvailableBanks === undefined ? true : b.getAllAvailableBanks === true,
+    };
+    if (Array.isArray(b.preferredBanks)) p.preferredBanks = b.preferredBanks;
+    for (const k of ["incomeSplitConfig", "restrictPaymentSource", "allowedPaymentSources"]) if (b[k] !== undefined) p[k] = b[k];
+    if (trim(b.bvn)) p.bvn = trim(b.bvn);
+    if (trim(b.nin)) p.nin = trim(b.nin);
+    // Merchant KYC: when configured, the merchant BVN/NIN are authoritative.
+    const mBvn = trim(env.MONNIFY_MERCHANT_BVN).replace(/\s+/g, "");
+    const mNin = trim(env.MONNIFY_MERCHANT_NIN).replace(/\s+/g, "");
+    if (mBvn && !/^\d{11}$/.test(mBvn)) throw new HttpError(500, "MONNIFY_MERCHANT_BVN must be 11 digits.", {}, "misconfigured_merchant_bvn");
+    if (mNin && !/^\d{11}$/.test(mNin)) throw new HttpError(500, "MONNIFY_MERCHANT_NIN must be 11 digits.", {}, "misconfigured_merchant_nin");
+    if (mBvn) p.bvn = mBvn;
+    if (mNin) p.nin = mNin;
+    const missing = ["accountReference", "accountName", "contractCode", "customerEmail", "customerName"].filter((k) => !p[k]);
+    if (!p.getAllAvailableBanks && !(Array.isArray(p.preferredBanks) && p.preferredBanks.length)) missing.push("preferredBanks");
+    if (missing.length) throw new HttpError(400, `Missing required field(s): ${missing.join(", ")}`, { missing }, "missing_fields");
+    if (!p.bvn && !p.nin)
+      throw new HttpError(422, "BVN or NIN is required to create a reserved account. Configure MONNIFY_MERCHANT_BVN on the server or supply the customer BVN.", { missing: ["bvn", "nin"] }, "missing_bvn_or_nin");
+    return monnify("POST", "/api/v2/bank-transfer/reserved-accounts", p);
+  },
 
   monnifyInitTransaction: (b) =>
     monnify("POST", "/api/v1/merchant/transactions/init-transaction", {
@@ -92,6 +165,61 @@ const routes: Record<string, (b: any, req: Request) => Promise<unknown>> = {
   },
 };
 
+
+// --- Firestore persistence for webhook events (REST; no-op without a service account) ---
+let saTok = { token: "", exp: 0 };
+async function firestoreToken(): Promise<string> {
+  if (saTok.token && Date.now() < saTok.exp) return saTok.token;
+  const sa = JSON.parse(String(env.FIREBASE_SERVICE_ACCOUNT_JSON));
+  const now = Math.floor(Date.now() / 1000);
+  const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const unsigned = `${enc({ alg: "RS256", typ: "JWT" })}.${enc({ iss: sa.client_email, scope: "https://www.googleapis.com/auth/datastore", aud: "https://oauth2.googleapis.com/token", exp: now + 3600, iat: now })}`;
+  const sig = createSign("RSA-SHA256").update(unsigned).sign(sa.private_key).toString("base64url");
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${sig}` }),
+  });
+  if (!r.ok) throw new Error(`Google token exchange failed: ${r.status}`);
+  saTok = { token: ((await r.json()) as any).access_token, exp: Date.now() + 50 * 60 * 1000 };
+  return saTok.token;
+}
+const docId = (id: string) => String(id).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 200) || "unknown";
+const num = (n: number) => (Number.isInteger(n) ? { integerValue: String(n) } : { doubleValue: n });
+
+// Creates monnify_transactions/{txRef} only if absent and increments the reserved account's totalReceived.
+async function persist(event: any, data: any, ref: string, txRef: string): Promise<boolean> {
+  if (!trim(env.FIREBASE_SERVICE_ACCOUNT_JSON)) { log("webhook_persist_skipped"); return true; }
+  try {
+    const token = await firestoreToken();
+    const base = `https://firestore.googleapis.com/v1/projects/${trim(env.FIREBASE_PROJECT_ID) || "regentsspace"}/databases/(default)/documents`;
+    const paid = Number(data.amountPaid);
+    const amount = Number.isFinite(paid) ? num(paid) : { integerValue: "0" };
+    const paidOnRaw = data.paidOn ? String(data.paidOn) : "";
+    const paidOn = Number.isNaN(Date.parse(paidOnRaw)) ? new Date().toISOString() : new Date(paidOnRaw).toISOString();
+    const fields: Record<string, any> = {
+      accountReference: { stringValue: ref }, transactionReference: { stringValue: txRef }, amountPaid: amount,
+      paymentStatus: { stringValue: String(data.paymentStatus ?? "PAID") },
+      paidOn: { timestampValue: paidOn }, createdAt: { timestampValue: new Date().toISOString() },
+      rawEvent: { stringValue: JSON.stringify(event).slice(0, 8000) },
+    };
+    const payable = Number(data.totalPayable);
+    if (Number.isFinite(payable)) fields.totalPayable = num(payable);
+    const writes: any[] = [{ update: { name: `${base}/monnify_transactions/${docId(txRef)}`, fields }, currentDocument: { exists: false } }];
+    if (ref) writes.push({ transform: { document: `${base}/monnify_reserved_accounts/${docId(ref)}`, fieldTransforms: [
+      { fieldPath: "totalReceived", increment: amount }, { fieldPath: "lastPaymentAt", setToServerValue: "REQUEST_TIME" }] } });
+    const r = await fetch(`${base}:commit`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ writes }) });
+    const text = await r.text();
+    if (r.ok) { log("webhook_persisted", { txRef }); return true; }
+    if (/FAILED_PRECONDITION|ALREADY_EXISTS/i.test(text)) { log("webhook_duplicate_ignored", { txRef }); return true; }
+    log("webhook_persist_failed", { status: r.status });
+    return false;
+  } catch (e) {
+    log("webhook_persist_failed", { reason: String((e as Error).message).slice(0, 200) });
+    return false;
+  }
+}
+
 async function webhook(req: Request) {
   const raw = await req.text();
   const key = env.MONNIFY_WEBHOOK_KEY;
@@ -103,7 +231,12 @@ async function webhook(req: Request) {
       return json({ error: "signature_invalid" }, 401);
   }
   const event = JSON.parse(raw || "{}");
-  console.log("[webhook]", event.eventType, event.eventData?.transactionReference ?? "");
+  const data = event.eventData || event;
+  const ref = data.accountReference || data.destinationAccountInformation?.accountReference || "";
+  const txRef = data.transactionReference || data.paymentReference || Date.now().toString();
+  log("webhook", { eventType: event.eventType, txRef });
+  // 500 lets Monnify retry when persistence fails.
+  if (!(await persist(event, data, ref, txRef))) return json({ error: "persist_failed" }, 500);
   return json({ status: "ok" });
 }
 
@@ -118,12 +251,18 @@ const server = Bun.serve({
       if (name === "monnifyWebhook") return await webhook(req);
       const fn = routes[name];
       if (!fn) return json({ error: "not_found" }, 404);
+      if (name !== "monnifyDisburse") await firebaseUid(req); // disburse uses the admin key instead
       const body = req.method === "POST" ? unwrap(await req.json().catch(() => ({}))) : {};
       return json(await fn(body, req));
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : 500;
+      if (e instanceof HttpError) {
+        log("request_failed", { name, status: e.status, code: e.code });
+        // Monnify errors are forwarded verbatim; everything else gets a code + message.
+        if (e.code === "monnify_error") return new Response(e.message, { status: e.status, headers: { "Content-Type": "application/json" } });
+        return json({ error: e.code || "error", message: e.message, ...e.extra }, e.status);
+      }
       console.error(`[${name}]`, e);
-      return json({ error: String((e as Error).message ?? e) }, status);
+      return json({ error: "internal_error", message: String((e as Error).message ?? e) }, 500);
     }
   },
 });
