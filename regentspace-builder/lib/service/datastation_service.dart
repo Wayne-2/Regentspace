@@ -6,53 +6,84 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'app_tenant.dart';
-import 'plustive_config.dart';
+import 'datastation_config.dart';
 import 'user_repository.dart';
 
-/// Plustive service — airtime, data, cable TV, electricity.
+/// DataStation service — airtime, data, cable TV, electricity.
 /// All Firestore writes scoped via AppTenant for multi-tenant isolation.
 ///
 /// CRITICAL ARCHITECTURAL DISTINCTION:
 /// - Monnify customer wallet funding: increases individual customer's internal wallet balance.
-/// - Plustive provider wallet: the platform's prepaid balance used to purchase VTU services.
+/// - DataStation provider wallet: the platform's prepaid balance used to purchase VTU services.
 /// These are two different financial balances. Do not confuse them.
-class PlustiveService {
-  PlustiveService._();
-  static final PlustiveService instance = PlustiveService._();
+///
+/// Endpoint map (routes verified live against datastation.com.ng — all
+/// return 401 without auth; auth is `Authorization: Bearer <API_KEY>`):
+///   buyAirtime       POST /topup/
+///   buyData          POST /data/
+///   buyTvSubscription POST /cable/
+///   buyElectricity   POST /disco/
+///   getBalance       GET  /user/
+///   getNetworks/Plans GET /network/
+///   getTransaction   GET  /history/ (list; matched client-side by ref)
+///
+/// TODO(verify-with-dashboard-docs): exact request-body field names are
+/// behind DataStation's logged-in documentation. Bodies below follow the
+/// conventions of this API family (network/plan/phone/amount/ref). Confirm
+/// against your DataStation dashboard API docs before vending real money,
+/// and adjust the payload builders if they differ. There are no public
+/// verify endpoints for cable/meter numbers, so verify*() cannot confirm
+/// ownership remotely and says so instead of guessing.
+class DataStationService {
+  DataStationService._();
+  static final DataStationService instance = DataStationService._();
 
   AppTenant get _tenant => AppTenant.current;
 
-  /// Generate a unique client reference for idempotent Plustive requests.
+  /// Generate a unique client reference for idempotent DataStation requests.
   /// A retry of the same purchase must use the same clientReference to avoid double-vending.
   String _generateClientReference() {
     final now = DateTime.now().toUtc();
     final datePart = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
     final rng = math.Random();
     final suffix = List.generate(8, (_) => String.fromCharCode(rng.nextInt(26) + 65)).join();
-    return 'PLX_$datePart$suffix';
+    return 'DST_$datePart$suffix';
   }
 
-  /// Convert kobo (smallest currency unit) to naira.
-  double? _koboToNaira(dynamic value) {
-    if (value is num) return value / 100.0;
+  /// Parse a naira amount from a DataStation response field.
+  double? _toDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value.replaceAll(',', '').trim());
     return null;
   }
 
-  /// Normalize a Plustive status string to standard status values.
+  /// Best-effort charged amount from a purchase response (naira).
+  /// `priceCharged` (legacy Plustive field, kobo) is honoured if present.
+  double? _responseAmount(Map<String, dynamic> response) {
+    for (final key in ['amount', 'total_amount', 'price', 'plan_amount', 'charged_amount']) {
+      final v = _toDouble(response[key]);
+      if (v != null) return v;
+    }
+    final kobo = _toDouble(response['priceCharged']);
+    return kobo == null ? null : kobo / 100.0;
+  }
+
+  /// Normalize a DataStation status string to standard status values.
   String _normalizeStatus(dynamic status) {
     final s = (status ?? '').toString().toLowerCase();
-    if (s == 'success' || s == 'successful' || s == 'delivered') return 'delivered';
-    if (s == 'failed' || s == 'error') return 'failed';
+    if (s == 'success' || s == 'successful' || s == 'delivered' || s == 'completed') return 'delivered';
+    if (s == 'failed' || s == 'error' || s == 'refunded') return 'failed';
     if (s == 'processing' || s == 'pending') return 'pending';
     return s.isEmpty ? 'pending' : s;
   }
 
-  /// Verify Plustive webhook signature using HMAC-SHA256.
-  /// The X-Plustive-Signature header contains the HMAC-SHA256 of the raw request body
-  /// using the configured webhook secret.
+  /// Verify webhook signature using HMAC-SHA256 (hex).
+  /// TODO(verify-with-dashboard-docs): confirm DataStation's webhook
+  /// signature header name/algorithm from your dashboard; the previous
+  /// Plustive format (HMAC-SHA256 hex of the JSON body) is retained here.
   static bool _verifyWebhookSignature(String body, String signature) {
     if (signature.isEmpty) return false;
-    final key = PlustiveConfig.webhookSecret;
+    final key = DataStationConfig.webhookSecret;
     if (key.isEmpty) return false;
     final hmac = Hmac(sha256, utf8.encode(key));
     final bytes = hmac.convert(utf8.encode(body));
@@ -62,7 +93,7 @@ class PlustiveService {
   }
 
   Map<String, String> _headers() => {
-        'Authorization': 'Bearer ${PlustiveConfig.apiKey}',
+        'Authorization': 'Bearer ${DataStationConfig.apiKey}',
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       };
@@ -91,7 +122,7 @@ class PlustiveService {
         if (name is String && name.isNotEmpty) return name;
       }
     }
-    final msg = body['message'] ?? body['error'];
+    final msg = body['message'] ?? body['error'] ?? body['msg'];
     if (msg is String && msg.isNotEmpty) return msg;
     return fallback;
   }
@@ -115,22 +146,22 @@ class PlustiveService {
     required String phone,
     String? serviceID,
   }) async {
-    PlustiveConfig.assertConfigured();
+    DataStationConfig.assertConfigured();
     final clientRef = _generateClientReference();
-    // Airtime amount is in whole naira per Plustive API docs
+    // TODO(verify-with-dashboard-docs): confirm field names (network/phone/amount/ref).
     final payload = {
-      'networkId': networkId,
+      'network': networkId,
       'amount': amountNaira,
       'phone': phone,
-      'clientReference': clientRef,
+      'ref': clientRef,
     };
 
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/airtime');
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/topup/');
     final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
-    if (kDebugMode) debugPrint('[Plustive] buyAirtime $networkId → ${res.statusCode}');
+    if (kDebugMode) debugPrint('[DataStation] buyAirtime $networkId → ${res.statusCode}');
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive airtime failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation airtime failed: ${_errorMessage(body, res.body)}');
     }
     final response = body ?? <String, dynamic>{};
     // --- DEBIT WALLET LEDGER ---
@@ -142,7 +173,7 @@ class PlustiveService {
         amount: amountNaira.toDouble(),
         previousBalance: prevBal,
         newBalance: prevBal - amountNaira.toDouble(),
-        relatedReference: response['reference'] ?? clientRef,
+        relatedReference: response['reference']?.toString() ?? clientRef,
         transactionTypeDisplay: 'Airtime Purchase',
       );
     }
@@ -166,24 +197,26 @@ class PlustiveService {
     String? serviceID,
     double? amount,
   }) async {
-    PlustiveConfig.assertConfigured();
+    DataStationConfig.assertConfigured();
     final clientRef = _generateClientReference();
+    // TODO(verify-with-dashboard-docs): confirm field names (plan/mobile_number/ref).
     final payload = {
-      'planId': planId,
+      'plan': planId,
       'phone': phone,
-      'clientReference': clientRef,
+      'mobile_number': phone,
+      'ref': clientRef,
     };
 
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/data');
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/data/');
     final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
-    if (kDebugMode) debugPrint('[Plustive] buyData $planId → ${res.statusCode}');
+    if (kDebugMode) debugPrint('[DataStation] buyData $planId → ${res.statusCode}');
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive data failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation data failed: ${_errorMessage(body, res.body)}');
     }
     final response = body ?? <String, dynamic>{};
-    // amount from user; if not supplied, try to read priceCharged from response (kobo → naira)
-    final calculatedAmount = (amount ?? _koboToNaira(response['priceCharged'])) ?? 0.0;
+    // amount from user; if not supplied, try to read it from the response
+    final calculatedAmount = amount ?? _responseAmount(response) ?? 0.0;
     // --- DEBIT WALLET LEDGER ---
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid != null) {
@@ -193,7 +226,7 @@ class PlustiveService {
         amount: calculatedAmount,
         previousBalance: prevBal,
         newBalance: prevBal - calculatedAmount,
-        relatedReference: response['reference'] ?? clientRef,
+        relatedReference: response['reference']?.toString() ?? clientRef,
         transactionTypeDisplay: 'Data Purchase',
       );
     }
@@ -217,33 +250,35 @@ class PlustiveService {
     String? serviceID,
     double? amount,
   }) async {
-    PlustiveConfig.assertConfigured();
+    DataStationConfig.assertConfigured();
     final clientRef = _generateClientReference();
+    // TODO(verify-with-dashboard-docs): confirm field names (plan/smartcard/ref).
     final payload = {
-      'planId': planId,
+      'plan': planId,
       'smartcard': smartCardNumber,
-      'clientReference': clientRef,
+      'smart_card_number': smartCardNumber,
+      'ref': clientRef,
     };
 
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/cabletv');
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/cable/');
     final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
-    if (kDebugMode) debugPrint('[Plustive] buyTv $planId → ${res.statusCode}');
+    if (kDebugMode) debugPrint('[DataStation] buyTv $planId → ${res.statusCode}');
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive TV failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation TV failed: ${_errorMessage(body, res.body)}');
     }
     final response = body ?? <String, dynamic>{};
+    final tvAmount = amount ?? _responseAmount(response) ?? 0.0;
     // --- DEBIT WALLET LEDGER ---
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid != null) {
       final prevBal = await UserRepository.instance.deriveWalletBalanceFromLedger();
-      final tvAmount = (amount ?? _koboToNaira(response['priceCharged'])) ?? 0.0;
       await UserRepository.instance.saveWalletLedgerEntry(
         transactionType: 'debit',
         amount: tvAmount,
         previousBalance: prevBal,
         newBalance: prevBal - tvAmount,
-        relatedReference: response['reference'] ?? clientRef,
+        relatedReference: response['reference']?.toString() ?? clientRef,
         transactionTypeDisplay: 'Cable TV Subscription',
       );
     }
@@ -254,7 +289,7 @@ class PlustiveService {
       serviceID: serviceID ?? planId,
       response: response,
       smartCardNumber: smartCardNumber,
-      amount: amount ?? _koboToNaira(response['priceCharged']),
+      amount: tvAmount,
     );
     return response;
   }
@@ -268,35 +303,37 @@ class PlustiveService {
     String meterType = 'prepaid',
     String? serviceID,
   }) async {
-    PlustiveConfig.assertConfigured();
+    DataStationConfig.assertConfigured();
     final clientRef = _generateClientReference();
+    final amountNaira = amountKobo / 100.0;
+    // TODO(verify-with-dashboard-docs): confirm field names (disco/meter_number/amount/ref).
     final payload = {
-      'planId': planId,
-      'meterNumber': meterNumber,
-      'amountKobo': amountKobo,
-      'meterType': meterType,
-      'clientReference': clientRef,
+      'disco': planId,
+      'plan': planId,
+      'meter_number': meterNumber,
+      'meter_type': meterType,
+      'amount': amountNaira,
+      'ref': clientRef,
     };
 
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/electricity');
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/disco/');
     final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
-    if (kDebugMode) debugPrint('[Plustive] buyElectricity $planId → ${res.statusCode}');
+    if (kDebugMode) debugPrint('[DataStation] buyElectricity $planId → ${res.statusCode}');
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive electricity failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation electricity failed: ${_errorMessage(body, res.body)}');
     }
     final response = body ?? <String, dynamic>{};
     // --- DEBIT WALLET LEDGER ---
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid != null) {
       final prevBal = await UserRepository.instance.deriveWalletBalanceFromLedger();
-      final elecAmount = _koboToNaira(amountKobo) ?? 0.0;
       await UserRepository.instance.saveWalletLedgerEntry(
         transactionType: 'debit',
-        amount: elecAmount,
+        amount: amountNaira,
         previousBalance: prevBal,
-        newBalance: prevBal - elecAmount,
-        relatedReference: response['reference'] ?? clientRef,
+        newBalance: prevBal - amountNaira,
+        relatedReference: response['reference']?.toString() ?? clientRef,
         transactionTypeDisplay: 'Electricity Purchase',
       );
     }
@@ -307,149 +344,184 @@ class PlustiveService {
       serviceID: serviceID ?? planId,
       response: response,
       meterNumber: meterNumber,
-      amount: _koboToNaira(amountKobo),
-      token: response['token'] as String?,
+      amount: amountNaira,
+      token: (response['token'] ?? response['electricity_token'] ?? response['meter_token']) as String?,
     );
     return response;
   }
 
   // ─── Status / Requery ───
 
+  /// DataStation has no transaction-detail route (`/api/history/{id}/` is
+  /// 404); status is looked up by matching ref/id in the history list.
   Future<Map<String, dynamic>> getTransaction(String reference) async {
-    PlustiveConfig.assertConfigured();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/transactions/${Uri.encodeComponent(reference)}');
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/history/');
     final res = await http.get(uri, headers: _headers());
-    if (kDebugMode) debugPrint('[Plustive] getTransaction $reference → ${res.statusCode}');
+    if (kDebugMode) debugPrint('[DataStation] getTransaction $reference → ${res.statusCode}');
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive transaction failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation transaction failed: ${_errorMessage(body, res.body)}');
     }
-    return body ?? <String, dynamic>{};
+    final entries = _decodeList(res.body);
+    for (final entry in entries) {
+      final candidates = [
+        entry['id']?.toString(),
+        entry['reference']?.toString(),
+        entry['ref']?.toString(),
+        entry['client_reference']?.toString(),
+        entry['clientReference']?.toString(),
+      ];
+      if (candidates.contains(reference)) return entry;
+    }
+    throw Exception('DataStation transaction not found: $reference');
   }
 
   // ─── Balance ───
 
+  /// Provider wallet balance in naira (from `GET /user/`).
   Future<double> getBalance() async {
-    PlustiveConfig.assertConfigured();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/balance');
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/user/');
     final res = await http.get(uri, headers: _headers());
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive balance failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation balance failed: ${_errorMessage(body, res.body)}');
     }
-    final balance = body?['balance'];
-    return _koboToNaira(balance) ?? 0.0;
+    final raw = body?['balance'] ?? body?['wallet_balance'] ?? body?['data']?['balance'];
+    return _toDouble(raw) ?? 0.0;
   }
 
   // ─── Verify (bill-holder confirmation before payment) ───
 
-  /// Verify a cable TV smartcard/IUC before subscribing.
+  /// DataStation exposes no public cable/smartcard verification endpoint
+  /// (probed: /api/cable/verify/ is 404), so ownership cannot be confirmed
+  /// remotely. Returns an explicit unverified result instead of guessing —
+  /// screens should warn the user to double-check the smartcard number.
+  /// TODO(verify-with-dashboard-docs): replace if your dashboard API
+  /// documents a verification route.
   Future<Map<String, dynamic>> verifyCableTv({
     required String planId,
     required String smartcard,
   }) async {
-    PlustiveConfig.assertConfigured();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/cabletv/verify');
-    final res = await http.post(
-      uri,
-      headers: _headers(),
-      body: jsonEncode({'planId': planId, 'smartcard': smartcard}),
-    );
-    final body = _safeDecode(res);
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Cable TV verification failed: ${_errorMessage(body, res.body)}');
-    }
-    return body ?? <String, dynamic>{};
+    DataStationConfig.assertConfigured();
+    return {
+      'verified': false,
+      'ownership_confirmed': false,
+      'detail': 'DataStation does not expose a cable verification endpoint; the smartcard number could not be confirmed.',
+    };
   }
 
-  /// Verify an electricity meter before vending units.
+  /// Same limitation as cable: no public meter-verification endpoint.
   Future<Map<String, dynamic>> verifyElectricity({
     required String planId,
     required String meterNumber,
     String meterType = 'prepaid',
     double? amountKobo,
   }) async {
-    PlustiveConfig.assertConfigured();
-    final payload = <String, dynamic>{
-      'planId': planId,
-      'meterNumber': meterNumber,
-      'meterType': meterType,
+    DataStationConfig.assertConfigured();
+    return {
+      'verified': false,
+      'ownership_confirmed': false,
+      'detail': 'DataStation does not expose a meter verification endpoint; the meter number could not be confirmed.',
     };
-    if (amountKobo != null) payload['amountKobo'] = amountKobo.round();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/electricity/verify');
-    final res = await http.post(
-      uri,
-      headers: _headers(),
-      body: jsonEncode(payload),
-    );
-    final body = _safeDecode(res);
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Electricity verification failed: ${_errorMessage(body, res.body)}');
-    }
-    return body ?? <String, dynamic>{};
   }
 
   // ─── Catalog / Plans ───
 
+  /// GET /network/ returns plans grouped by network
+  /// (e.g. {"MTN_PLAN": [...], "GLO_PLAN": [...]}). Flattened here with a
+  /// `network` key injected from the group name.
   Future<List<Map<String, dynamic>>> getNetworks() async {
-    PlustiveConfig.assertConfigured();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/networks');
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/network/');
     final res = await http.get(uri, headers: _headers());
     final body = _safeDecode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Plustive networks failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation networks failed: ${_errorMessage(body, res.body)}');
     }
-    final list = body?['networks'] ?? body?['data'] ?? body?['items'];
-    if (list is List) return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-    if (body == null) return [];
-    // some APIs return raw array; handle via raw decode
-    try {
-      final decoded = jsonDecode(res.body);
-      if (decoded is List) return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-    } catch (_) {}
-    return [];
+    return _flattenNetworkPlans(body, res.body);
   }
 
   Future<List<Map<String, dynamic>>> getPlans({String? service, String? network}) async {
-    PlustiveConfig.assertConfigured();
-    final query = <String, String>{};
-    if (service != null && service.isNotEmpty) query['service'] = service;
-    if (network != null && network.isNotEmpty) query['network'] = network;
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/plans').replace(queryParameters: query.isEmpty ? null : query);
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/network/');
     final res = await http.get(uri, headers: _headers());
     if (res.statusCode < 200 || res.statusCode >= 300) {
       final body = _safeDecode(res);
-      throw Exception('Plustive plans failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation plans failed: ${_errorMessage(body, res.body)}');
     }
-    try {
-      final decoded = jsonDecode(res.body);
-      if (decoded is List) return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-      if (decoded is Map<String, dynamic>) {
-        final list = decoded['plans'] ?? decoded['data'] ?? decoded['items'];
-        if (list is List) return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    var plans = _flattenNetworkPlans(_safeDecode(res), res.body);
+    if (network != null && network.isNotEmpty) {
+      final wanted = network.toLowerCase();
+      plans = plans.where((p) {
+        final net = (p['network'] ?? '').toString().toLowerCase();
+        return net.contains(wanted) || wanted.contains(net.replaceAll('_plan', ''));
+      }).toList();
+    }
+    return plans;
+  }
+
+  List<Map<String, dynamic>> _flattenNetworkPlans(Map<String, dynamic>? body, String rawBody) {
+    final out = <Map<String, dynamic>>[];
+    void addGroup(String groupKey, dynamic list) {
+      if (list is! List) return;
+      final network = groupKey.toLowerCase().replaceAll('_plan', '');
+      for (final entry in list.whereType<Map>()) {
+        final plan = Map<String, dynamic>.from(entry);
+        plan.putIfAbsent('network', () => network);
+        out.add(plan);
       }
-    } catch (_) {}
-    return [];
+    }
+
+    if (body != null) {
+      for (final key in ['networks', 'data', 'items', 'results']) {
+        final value = body[key];
+        if (value is List) {
+          for (final entry in value.whereType<Map>()) {
+            out.add(Map<String, dynamic>.from(entry));
+          }
+        } else if (value is Map) {
+          value.forEach((k, v) => addGroup('$k', v));
+        }
+      }
+      if (out.isEmpty) {
+        body.forEach((k, v) {
+          if (v is List) addGroup(k, v);
+        });
+      }
+    }
+    if (out.isEmpty) {
+      try {
+        final decoded = jsonDecode(rawBody);
+        if (decoded is List) {
+          return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      } catch (_) {}
+    }
+    return out;
   }
 
   Future<List<Map<String, dynamic>>> getCableTvProducts() async {
-    PlustiveConfig.assertConfigured();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/cabletv/products');
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/cable/');
     final res = await http.get(uri, headers: _headers());
+    if (res.statusCode == 405) return []; // purchase-only route on this account
     if (res.statusCode < 200 || res.statusCode >= 300) {
       final body = _safeDecode(res);
-      throw Exception('Plustive cable products failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation cable products failed: ${_errorMessage(body, res.body)}');
     }
     return _decodeList(res.body);
   }
 
   Future<List<Map<String, dynamic>>> getElectricityProducts() async {
-    PlustiveConfig.assertConfigured();
-    final uri = Uri.parse('${PlustiveConfig.baseUrl}/electricity/products');
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/disco/');
     final res = await http.get(uri, headers: _headers());
+    if (res.statusCode == 405) return []; // purchase-only route on this account
     if (res.statusCode < 200 || res.statusCode >= 300) {
       final body = _safeDecode(res);
-      throw Exception('Plustive electricity products failed: ${_errorMessage(body, res.body)}');
+      throw Exception('DataStation electricity products failed: ${_errorMessage(body, res.body)}');
     }
     return _decodeList(res.body);
   }
@@ -459,7 +531,7 @@ class PlustiveService {
       final decoded = jsonDecode(body);
       if (decoded is List) return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       if (decoded is Map<String, dynamic>) {
-        final list = decoded['products'] ?? decoded['data'] ?? decoded['items'];
+        final list = decoded['products'] ?? decoded['data'] ?? decoded['items'] ?? decoded['results'];
         if (list is List) return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       }
     } catch (_) {}
@@ -480,21 +552,22 @@ class PlustiveService {
     try {
       final status = _normalizeStatus(response['status']);
       // Use requestId as doc ID for idempotency — same requestId = same transaction
-      await _tenant.plustiveTransactions.doc(requestId).set({
+      await _tenant.datastationTransactions.doc(requestId).set({
         'requestId': requestId,
-        'reference': response['reference'] ?? requestId,
+        'reference': response['reference']?.toString() ?? response['ref']?.toString() ?? requestId,
+        'provider': 'datastation',
         'type': type,
         'serviceID': serviceID,
         'phone': phone,
-        'amount': amount ?? _koboToNaira(response['priceCharged']),
+        'amount': amount ?? _responseAmount(response),
         'smartCardNumber': smartCardNumber,
         'meterNumber': meterNumber,
         'token': token ?? response['token'],
         'status': status,
         'productName': response['plan'] ?? response['name'],
-        'transactionId': response['reference'] ?? response['providerReference'],
+        'transactionId': response['reference'] ?? response['ref'] ?? response['providerReference'],
         'channel': 'api',
-        'responseDescription': response['detail'] ?? response['failureReason'] ?? status,
+        'responseDescription': response['detail'] ?? response['message'] ?? response['failureReason'] ?? status,
         'responseCode': response['status'],
         'uid': FirebaseAuth.instance.currentUser?.uid ?? '',
         'raw': response,
@@ -502,17 +575,17 @@ class PlustiveService {
         'refunded': false,
         'refundAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
-      if (kDebugMode) debugPrint('[Plustive] saved transaction $requestId with status $status');
-      
+      if (kDebugMode) debugPrint('[DataStation] saved transaction $requestId with status $status');
+
       // If transaction failed, refund the wallet ledger exactly once
       if (status == 'failed') {
         // Check if a refund already exists for this transaction (idempotency)
-        final txDoc = await _tenant.plustiveTransactions.doc(requestId).get();
+        final txDoc = await _tenant.datastationTransactions.doc(requestId).get();
         final alreadyRefunded = txDoc.data()?['refunded'] as bool? ?? false;
         if (!alreadyRefunded) {
           // Add a refund ledger entry to credit the customer back
           final uid = FirebaseAuth.instance.currentUser?.uid;
-          final refundAmount = (amount ?? _koboToNaira(response['priceCharged'])) ?? 0.0;
+          final refundAmount = (amount ?? _responseAmount(response)) ?? 0.0;
           if (uid != null && refundAmount > 0) {
             final currentBal = await UserRepository.instance.deriveWalletBalanceFromLedger();
             await UserRepository.instance.saveWalletLedgerEntry(
@@ -521,64 +594,66 @@ class PlustiveService {
               previousBalance: currentBal,
               newBalance: currentBal + refundAmount,
               relatedReference: requestId,
-              transactionTypeDisplay: 'Plustive Refund',
+              transactionTypeDisplay: 'DataStation Refund',
             );
           }
           // Mark the refund in the transaction doc — idempotent because we check 'refunded' flag first
-          await _tenant.plustiveTransactions.doc(requestId).set({
+          await _tenant.datastationTransactions.doc(requestId).set({
             'refunded': true,
             'refundAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true));
-          if (kDebugMode) debugPrint('[Plustive] refunded wallet for failed transaction $requestId');
+          if (kDebugMode) debugPrint('[DataStation] refunded wallet for failed transaction $requestId');
         }
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('[Plustive] save transaction failed: $e');
+      if (kDebugMode) debugPrint('[DataStation] save transaction failed: $e');
     }
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> watchTransactions({String? uid, int limit = 50}) {
-    var query = _tenant.plustiveTransactions.orderBy('createdAt', descending: true).limit(limit);
+    var query = _tenant.datastationTransactions.orderBy('createdAt', descending: true).limit(limit);
     if (uid != null) query = query.where('uid', isEqualTo: uid);
     return query.snapshots();
   }
 
   /// Idempotent webhook handler — safely updates transaction status.
-  /// Uses the provider reference (or clientReference) to find the existing transaction.
+  /// Uses the provider reference (or client ref) to find the existing transaction.
   /// Only updates status if different from current state (prevents duplicate processing).
   /// If the transaction definitively failed, initiates exactly one customer refund.
   static Future<void> handleWebhookEvent(Map<String, dynamic> event) async {
     try {
       final tenant = AppTenant.current;
-      final reference = (event['reference'] ?? event['clientReference'] ?? '') as String;
+      final reference = (event['reference'] ?? event['ref'] ?? event['clientReference'] ?? event['client_ref'] ?? '') as String;
       if (reference.isEmpty) return;
       final status = (event['status'] ?? '').toString();
-      final normalized = status.toLowerCase() == 'success' ? 'delivered' : status.toLowerCase();
+      final normalized = status.toLowerCase() == 'success' || status.toLowerCase() == 'successful'
+          ? 'delivered'
+          : status.toLowerCase();
 
       // Use constant-time signature comparison via config webhook secret
       final body = jsonEncode(event);
       final signature = event['signature'] ?? '';
-      if (signature.isNotEmpty && PlustiveConfig.webhookSecret.isNotEmpty) {
+      if (signature.isNotEmpty && DataStationConfig.webhookSecret.isNotEmpty) {
         if (!_verifyWebhookSignature(body, signature)) {
-          if (kDebugMode) debugPrint('[Plustive webhook] signature verification FAILED for $reference');
+          if (kDebugMode) debugPrint('[DataStation webhook] signature verification FAILED for $reference');
           return; // Silently reject — do not credit wallet
         }
       } else {
-        if (kDebugMode) debugPrint('[Plustive webhook] skipping signature check — no secret configured');
+        if (kDebugMode) debugPrint('[DataStation webhook] skipping signature check — no secret configured');
       }
 
-      final txRef = tenant.plustiveTransactions.doc(reference);
+      final txRef = tenant.datastationTransactions.doc(reference);
       final snap = await txRef.get();
       final alreadyRefunded = snap.data()?['refunded'] as bool? ?? false;
 
       // Always update transaction status and metadata
       await txRef.set({
         'status': normalized.isEmpty ? 'pending' : normalized,
-        'responseDescription': event['failureReason'] ?? event['detail'] ?? status,
+        'responseDescription': event['failureReason'] ?? event['detail'] ?? event['message'] ?? status,
         'responseCode': status,
-        'transactionId': event['reference'] ?? event['providerReference'],
-        'amount': event['amount'] is num ? (event['amount'] as num) / 100.0 : null,
-        'token': event['token'],
+        'transactionId': event['reference'] ?? event['ref'] ?? event['providerReference'],
+        'amount': event['amount'] is num ? (event['amount'] as num).toDouble() : null,
+        'token': event['token'] ?? event['electricity_token'],
         'webhookAt': FieldValue.serverTimestamp(),
         'raw': event,
       }, SetOptions(merge: true));
@@ -586,11 +661,11 @@ class PlustiveService {
       // If webhook indicates failure and not already refunded, mark for refund
       if (normalized != 'delivered' && !alreadyRefunded) {
         await txRef.set({'refunded': true, 'refundedAt': FieldValue.serverTimestamp()}, SetOptions(merge: true));
-        if (kDebugMode) debugPrint('[Plustive webhook] processed failure refund for $reference');
+        if (kDebugMode) debugPrint('[DataStation webhook] processed failure refund for $reference');
       }
-      if (kDebugMode) debugPrint('[Plustive webhook] updated $reference → $status');
+      if (kDebugMode) debugPrint('[DataStation webhook] updated $reference → $status');
     } catch (e) {
-      if (kDebugMode) debugPrint('[Plustive webhook] save failed: $e');
+      if (kDebugMode) debugPrint('[DataStation webhook] save failed: $e');
     }
   }
 }

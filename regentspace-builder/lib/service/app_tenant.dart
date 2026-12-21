@@ -65,9 +65,9 @@ class AppTenant {
   CollectionReference<Map<String, dynamic>> get vtpassTransactions =>
       appDoc.collection('vtpass_transactions');
 
-  /// Plustive transactions: apps/regentspace-builder/{appId}/plustive_transactions
-  CollectionReference<Map<String, dynamic>> get plustiveTransactions =>
-      appDoc.collection('plustive_transactions');
+  /// DataStation transactions: apps/regentspace-builder/{appId}/datastation_transactions
+  CollectionReference<Map<String, dynamic>> get datastationTransactions =>
+      appDoc.collection('datastation_transactions');
 
   // ─── Helper: register a new app ───
 

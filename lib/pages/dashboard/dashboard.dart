@@ -9,7 +9,7 @@ import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../theme/app_theme.dart';
-import '../../components/app_logo.dart';
+import '../../components/recover_account_dialog.dart';
 import '../../service/user_repository.dart';
 import '../../auth_page/verificationpage.dart';
 import '../../service/auth_service.dart';
@@ -192,6 +192,11 @@ class _DashboardState extends State<Dashboard> {
                               Text(isHidden ? '₦••••••' : '₦0.00', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: Color.fromARGB(255, 78, 6, 102), letterSpacing: -0.5)),
                               const SizedBox(height: 2),
                               const Text('Virtual account is being created...', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w400, color: Color.fromARGB(190, 25, 27, 35))),
+                              const SizedBox(height: 6),
+                              GestureDetector(
+                                onTap: () => showRecoverAccountDialog(context),
+                                child: const Text('Already created? Recover it', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF740690), decoration: TextDecoration.underline)),
+                              ),
                             ],
                           ),
                         ),
@@ -485,7 +490,12 @@ class _DashboardState extends State<Dashboard> {
                           top: -18,
                           child: Transform.rotate(
                             angle: 20 * 3.14159265359 / 180,
-                            child: const AppLogo(size: 152, animate: false),
+                            child: Image.asset(
+                              'assets/logo.png',
+                              width: 140,
+                              height: 140,
+                              fit: BoxFit.contain,
+                            ),
                           ),
                         ),
                       ],
@@ -494,13 +504,15 @@ class _DashboardState extends State<Dashboard> {
                 ),
               ),
               const SizedBox(height: 16),
-              // ── Build result banner ──
-              _BuildResultBanner(),
+              // ── Your Apps banner (replaces the old build-result banner:
+              // same footprint, now with app icon/name + preview/install,
+              // plus all build-status details: elapsed, cancel, download,
+              // dismiss, error) ──
+              const YourAppsSection(),
+              const SizedBox(height: 16),
               // ── Publish to Play Store (shown once a build completes) ──
               const _PlayStoreUploadBanner(),
               const SizedBox(height: 16),
-              // ── Your generated apps: preview + install ──
-              const YourAppsSection(),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1098,326 +1110,6 @@ class _TipRow extends StatelessWidget {
         Expanded(child: Text(text, style: TextStyle(fontFamily: 'DMSans', fontSize: 12, color: Colors.black.withValues(alpha: 0.55), height: 1.4))),
       ],
     );
-  }
-}
-
-class _BuildResultBanner extends StatefulWidget {
-  @override
-  State<_BuildResultBanner> createState() => _BuildResultBannerState();
-}
-
-class _BuildResultBannerState extends State<_BuildResultBanner> {
-  Timer? _elapsedTimer;
-  Duration _elapsed = Duration.zero;
-
-  @override
-  void initState() {
-    super.initState();
-    _startElapsedTimer();
-  }
-
-  void _startElapsedTimer() {
-    _elapsedTimer?.cancel();
-    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) {
-        _elapsedTimer?.cancel();
-        return;
-      }
-      final builds = BuildTracker.instance.builds.value;
-      final active = builds.where((b) => b.status == 'building' || b.status == 'preparing');
-      if (active.isEmpty) {
-        _elapsedTimer?.cancel();
-        return;
-      }
-      setState(() {
-        _elapsed += const Duration(seconds: 1);
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    _elapsedTimer?.cancel();
-    super.dispose();
-  }
-
-  String _fmtElapsed(Duration d) {
-    final m = d.inMinutes;
-    final s = d.inSeconds % 60;
-    if (m == 0) return '${s}s';
-    return '${m}m ${s}s';
-  }
-
-  void _showCancelDialog(BuildContext context, BuildInfo build) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        backgroundColor: Colors.white,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-        title: Text('Cancel Build?', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
-        content: Text(
-          'Are you sure you want to cancel building "${build.appName}"? This cannot be undone.',
-          textAlign: TextAlign.center,
-          style: AppTextStyles.body(color: AppColors.textSecondary),
-        ),
-        actions: [
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: const RoundedRectangleBorder(),
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-                child: Text('No, keep', style: AppTextStyles.body(color: AppColors.textSecondary)),
-              ),
-              const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  BuildTracker.instance.cancelBuild(build.buildId);
-                },
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: const RoundedRectangleBorder(),
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-                child: Text('Yes, cancel', style: AppTextStyles.body(color: AppColors.error).copyWith(fontWeight: FontWeight.w600)),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<List<BuildInfo>>(
-      valueListenable: BuildTracker.instance.builds,
-      builder: (context, builds, _) {
-        if (builds.isEmpty) return const SizedBox.shrink();
-
-        final latest = builds.first;
-        final isBuilding = latest.status == 'building' || latest.status == 'preparing';
-        final isCompleted = latest.status == 'completed';
-        final isFailed = latest.status == 'failed';
-        final isCancelled = latest.status == 'cancelled';
-
-        // Restart timer when build starts
-        if (isBuilding && (_elapsedTimer == null || !_elapsedTimer!.isActive)) {
-          _elapsed = DateTime.now().difference(latest.createdAt);
-          _startElapsedTimer();
-        }
-
-        final bgColor = isCompleted
-            ? const Color(0xFFE8F5E9)
-            : isFailed || isCancelled
-                ? const Color(0xFFFFEBEE)
-                : const Color(0xFFF3E5F5);
-        final borderColor = isCompleted
-            ? const Color(0xFF00875A)
-            : isFailed || isCancelled
-                ? const Color(0xFFC62828)
-                : const Color(0xFF740690);
-        final iconColor = isCompleted
-            ? const Color(0xFF00875A)
-            : isFailed || isCancelled
-                ? const Color(0xFFC62828)
-                : const Color(0xFF740690);
-
-        final icon = isCompleted
-            ? Icons.check_circle_rounded
-            : isCancelled
-                ? Icons.cancel_rounded
-                : isFailed
-                    ? Icons.error_rounded
-                    : Icons.build_rounded;
-
-        final title = isCompleted
-            ? 'Build Complete'
-            : isCancelled
-                ? 'Build Cancelled'
-                : isFailed
-                    ? 'Build Failed'
-                    : 'Building ${latest.appName}...';
-
-        String subtitle;
-        if (isBuilding) {
-          subtitle = 'Elapsed: ${_fmtElapsed(_elapsed)} — Please keep the app open';
-        } else if (isCompleted) {
-          subtitle = '${latest.appName} is ready to download';
-        } else if (isFailed) {
-          subtitle = _sanitizeError(latest.error ?? 'An error occurred during build');
-        } else if (isCancelled) {
-          subtitle = 'The build was cancelled. You can restart from the canva.';
-        } else {
-          subtitle = 'Processing...';
-        }
-
-        final sizeText = latest.apkSize != null
-            ? '${(latest.apkSize! / 1024 / 1024).toStringAsFixed(1)} MB'
-            : '';
-
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: borderColor.withValues(alpha: 0.3)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: borderColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: isBuilding
-                        ? SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: iconColor,
-                            ),
-                          )
-                        : Icon(icon, size: 19, color: iconColor),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: TextStyle(fontFamily: 'DMSans', fontSize: 13, fontWeight: FontWeight.w700, color: borderColor)),
-                        const SizedBox(height: 2),
-                        Text(subtitle, style: TextStyle(fontFamily: 'DMSans', fontSize: 11, color: Colors.black.withValues(alpha: 0.55)), maxLines: 2, overflow: TextOverflow.ellipsis),
-                        if (sizeText.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(sizeText, style: TextStyle(fontFamily: 'DMSans', fontSize: 10, color: Colors.black.withValues(alpha: 0.4))),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (isBuilding) ...[
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => _showCancelDialog(context, latest),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFC62828).withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFFC62828).withValues(alpha: 0.3)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.stop_rounded, size: 14, color: Color(0xFFC62828)),
-                            SizedBox(width: 4),
-                            Text('Cancel', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFC62828))),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (isCompleted && latest.downloadUrl != null) ...[
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () async {
-                        final raw = latest.downloadUrl!;
-                        // downloadUrl is normally relative ('/download/…');
-                        // don't corrupt it if the server ever returns an
-                        // absolute URL.
-                        final url = raw.startsWith('http')
-                            ? Uri.parse(raw)
-                            : Uri.parse('$kBuildServerUrl$raw');
-                        final opened =
-                            await launchUrl(url, mode: LaunchMode.externalApplication);
-                        if (!opened && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Could not open the download link. The APK may no longer be on the build server — please rebuild.'),
-                            ),
-                          );
-                        }
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF00875A),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.download_rounded, size: 14, color: Colors.white),
-                            SizedBox(width: 4),
-                            Text('Download', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (isCompleted || isFailed || isCancelled) ...[
-                    const SizedBox(width: 4),
-                    GestureDetector(
-                      onTap: () => BuildTracker.instance.dismissBuild(0),
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Icon(Icons.close_rounded, size: 16, color: Colors.black.withValues(alpha: 0.4)),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              // Show error details for failed builds
-              if (isFailed && latest.error != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFC62828).withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    _sanitizeError(latest.error!),
-                    style: const TextStyle(fontFamily: 'DMSans', fontSize: 10, color: Color(0xFFC62828), height: 1.4),
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  String _sanitizeError(String error) {
-    return error
-        .replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), '')
-        .replaceAll(RegExp(r'Woah!.*?root\.\s*'), '')
-        .replaceAll(RegExp(r'/\s*'), '')
-        .replaceAll(RegExp(r'📎\s*'), '')
-        .trim();
   }
 }
 

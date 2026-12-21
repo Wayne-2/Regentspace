@@ -10,6 +10,7 @@ import '../../service/app_notifications.dart';
 import '../../service/monnify_service.dart';
 import '../../service/monnify_error.dart';
 import '../../components/monnify_error_sheet.dart';
+import '../../components/recover_account_dialog.dart';
 import '../../service/user_repository.dart';
 import 'managerates.dart';
 import 'monitor_interest.dart';
@@ -277,6 +278,11 @@ class _FinancesState extends State<Finances> {
                             ),
                             icon: const Icon(Icons.add_rounded, size: 18),
                             label: const Text('Create virtual account'),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton(
+                            onPressed: () => showRecoverAccountDialog(context),
+                            child: const Text('Already created? Recover it'),
                           ),
                         ],
                       ),

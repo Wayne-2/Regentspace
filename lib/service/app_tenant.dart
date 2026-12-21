@@ -5,11 +5,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 ///
 /// Firestore structure (all under apps/regentspace-builder/):
 ///   apps/regentspace-builder/config/monnify  — shared Monnify credentials
-///   apps/regentspace-builder/config/plustive — shared Plustive credentials
+///   apps/regentspace-builder/config/datastation — shared DataStation credentials
 ///   apps/regentspace-builder/{appId}/                 — per-app document
 ///   apps/regentspace-builder/{appId}/users/{uid}      — per-app user profiles
 ///   apps/regentspace-builder/{appId}/monnify_reserved_accounts/ — per-app Monnify accounts
-///   apps/regentspace-builder/{appId}/plustive_transactions/     — per-app Plustive transactions
+///   apps/regentspace-builder/{appId}/datastation_transactions/     — per-app DataStation transactions
 class AppTenant {
   static const String platformAppId = 'regentspace-builder';
 
@@ -61,9 +61,9 @@ class AppTenant {
   CollectionReference<Map<String, dynamic>> get monnifyTransactions =>
       appDoc.collection('monnify_transactions');
 
-  /// Plustive transactions: apps/regentspace-builder/{appId}/plustive_transactions
-  CollectionReference<Map<String, dynamic>> get plustiveTransactions =>
-      appDoc.collection('plustive_transactions');
+  /// DataStation transactions: apps/regentspace-builder/{appId}/datastation_transactions
+  CollectionReference<Map<String, dynamic>> get datastationTransactions =>
+      appDoc.collection('datastation_transactions');
 
   // ─── Helper: register a new app ───
 

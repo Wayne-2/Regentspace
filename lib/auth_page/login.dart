@@ -8,7 +8,6 @@ import 'createaccount.dart';
 import 'verificationpage.dart';
 import 'forgot_password.dart';
 import '../components/button.dart';
-import '../components/app_logo.dart';
 import '../components/inputarea.dart';
 import '../components/loadingpopup.dart';
 import '../components/text.dart';
@@ -286,7 +285,16 @@ class _LoginpageState extends State<Loginpage> {
           Positioned(
             right: -64,
             top: -25,
-            child: const AppLogo(size: 164),
+            child: Container(
+              decoration: const BoxDecoration(
+                image: DecorationImage(
+                  fit: BoxFit.contain,
+                  image: AssetImage('assets/logo.png'),
+                ),
+              ),
+              width: 117,
+              height: 252,
+            ),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),

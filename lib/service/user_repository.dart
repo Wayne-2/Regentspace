@@ -173,7 +173,7 @@ class UserRepository {
     required double previousBalance,
     required double newBalance,
     required String relatedReference, // transaction reference or requestId
-    required String transactionTypeDisplay, // 'Airtime Purchase', 'Plustive Refund', etc.
+    required String transactionTypeDisplay, // 'Airtime Purchase', 'DataStation Refund', etc.
   }) async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;

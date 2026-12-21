@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -272,6 +273,15 @@ class MonnifyService {
       );
     }
 
+    // Idempotency: never create a second account when one already exists
+    // for this user (Monnify allows only one active reserved account per
+    // customer email). Returns the persisted doc in the same shape.
+    final existingAccount = await _findExistingAccount();
+    if (existingAccount != null) {
+      _log('[Monnify] existing reserved account found — skipping creation: ${existingAccount['accountReference']}');
+      return existingAccount;
+    }
+
     final ref = (accountReference ?? 'REGENT_${DateTime.now().millisecondsSinceEpoch}').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final payload = {
       'accountReference': ref,
@@ -307,7 +317,7 @@ class MonnifyService {
           monnifyRes = retryBody;
           final accountsRetry = (monnifyRes['accounts'] as List?) ?? [];
           final primaryRetry = accountsRetry.isNotEmpty ? (accountsRetry.first as Map).cast<String, dynamic>() : <String, dynamic>{};
-          return {
+          final result = {
             'accountReference': monnifyRes['accountReference'] ?? retryRef,
             'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
             'customerEmail': resolvedEmail,
@@ -327,6 +337,8 @@ class MonnifyService {
             'createdAt': DateTime.now().toIso8601String(),
             'updatedAt': DateTime.now().toIso8601String(),
           };
+          await _persistReservedAccount(result);
+          return result;
         }
         throw MonnifyException.fromHttp(
           operation: 'createReservedAccount (retry)',
@@ -341,7 +353,7 @@ class MonnifyService {
         _log('[Monnify] customer "$resolvedEmail already has reserved account — returning existing info from response');
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
         monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
-        return {
+        final result = {
           'accountReference': monnifyRes['accountReference'] ?? ref,
           'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
           'customerEmail': resolvedEmail,
@@ -361,6 +373,8 @@ class MonnifyService {
           'createdAt': DateTime.now().toIso8601String(),
           'updatedAt': DateTime.now().toIso8601String(),
         };
+        await _persistReservedAccount(result);
+        return result;
       }
       final decoded = jsonDecode(res.body) as Map<String, dynamic>;
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -407,7 +421,7 @@ class MonnifyService {
     final accounts = (monnifyRes['accounts'] as List?) ?? [];
     final primaryAccount = accounts.isNotEmpty ? (accounts.first as Map).cast<String, dynamic>() : <String, dynamic>{};
 
-    return {
+    final result = {
       'accountReference': monnifyRes['accountReference'] ?? ref,
       'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
       'customerEmail': resolvedEmail,
@@ -427,13 +441,221 @@ class MonnifyService {
       'createdAt': DateTime.now().toIso8601String(),
       'updatedAt': DateTime.now().toIso8601String(),
     };
+    await _persistReservedAccount(result);
+    return result;
   }
 
-  // LIST USER'S RESERVED ACCOUNTS — app manages its own cache / persistence.
-  // Returns empty stream if no accounts found — app can add its own persistence.
-  Stream<dynamic> watchUserAccounts(String uid) => const Stream.empty();
+  /// Retrieve an already-created reserved account from Monnify by its
+  /// accountReference and persist it locally (recovery path for accounts
+  /// created before local persistence existed, or after a reinstall).
+  /// The reference is shown in the Monnify dashboard per customer.
+  Future<Map<String, dynamic>> recoverReservedAccountByReference(String reference) async {
+    final ref = reference.trim();
+    if (ref.isEmpty) {
+      throw MonnifyException.local(
+        operation: 'recoverReservedAccountByReference',
+        message: 'Account reference is empty.',
+        requestContext: {'accountReference': ref},
+      );
+    }
+    Map<String, dynamic> monnifyRes;
+    if (MonnifyConfig.useDirect) {
+      final token = await _getAccessToken();
+      final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v2/bank-transfer/reserved-accounts/${Uri.encodeComponent(ref)}');
+      final res = await http.get(uri, headers: _bearerHeaders(token));
+      _log('[Monnify] recover $ref → ${res.statusCode} ${res.body}');
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw MonnifyException.fromHttp(
+          operation: 'recoverReservedAccountByReference',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'GET /api/v2/bank-transfer/reserved-accounts/{accountReference}',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: {'accountReference': ref},
+        );
+      }
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
+    } else {
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
+      final uri = Uri.parse('$railwayBase/monnifyGetReservedAccount');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode({'reference': ref}));
+      _log('[Monnify] recover $ref → ${res.statusCode} ${res.body}');
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw MonnifyException.fromHttp(
+          operation: 'recoverReservedAccountByReference',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'GET /api/v2/bank-transfer/reserved-accounts/{accountReference} (via Railway proxy monnifyGetReservedAccount)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: {'accountReference': ref},
+        );
+      }
+      final decoded = jsonDecode(res.body);
+      final decodedMap = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      final body = decodedMap['responseBody'];
+      monnifyRes = body is Map ? Map<String, dynamic>.from(body) : decodedMap;
+    }
 
-  Future<dynamic> getUserAccountsOnce(String uid) async => [];
+    final accounts = (monnifyRes['accounts'] as List?) ?? [];
+    final primary = accounts.isNotEmpty && accounts.first is Map
+        ? (accounts.first as Map).cast<String, dynamic>()
+        : <String, dynamic>{};
+    final result = <String, dynamic>{
+      'accountReference': monnifyRes['accountReference'] ?? ref,
+      'accountName': monnifyRes['accountName'] ?? '',
+      'customerEmail': monnifyRes['customerEmail'] ?? '',
+      'customerName': monnifyRes['customerName'] ?? '',
+      'currencyCode': monnifyRes['currencyCode'] ?? 'NGN',
+      'contractCode': monnifyRes['contractCode'] ?? '',
+      'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
+      'reservationReference': monnifyRes['reservationReference'] ?? '',
+      'status': monnifyRes['status'] ?? 'ACTIVE',
+      'accounts': accounts,
+      'primaryAccountNumber': monnifyRes['primaryAccountNumber'] ?? primary['accountNumber'] ?? '',
+      'primaryBankCode': monnifyRes['primaryBankCode'] ?? primary['bankCode'] ?? '',
+      'primaryBankName': monnifyRes['primaryBankName'] ?? primary['bankName'] ?? '',
+      'bvn': monnifyRes['bvn'] ?? '',
+      'provider': 'monnify',
+      'raw': monnifyRes,
+    };
+    await _persistReservedAccount(result);
+    return result;
+  }
+
+  // ─── Persistence ────────────────────────────────────────────────────────
+  // Readers (dashboard/finance/balance/withdraw) all consume:
+  //   users/{uid}.primaryVirtualAccount {accountReference, accountNumber, bankName, accountName}
+  //   monnify_reserved_accounts/{ref}     {totalReceived, totalWithdrawn, uid, …}
+  //   users/{uid}/monnifyAccounts/{ref}   full account doc
+  // These were never written after the Railway migration stripped local
+  // persistence — accounts existed at Monnify but the app stayed on
+  // "Setting up…". _persistReservedAccount restores the writes.
+
+  CollectionReference<Map<String, dynamic>> _userAccountsCol(String uid) =>
+      FirebaseFirestore.instance.collection('users').doc(uid).collection('monnifyAccounts');
+
+  Future<Map<String, dynamic>?> _findExistingAccount() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return null;
+    try {
+      final userSnap = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final primary = userSnap.data()?['primaryVirtualAccount'] as Map<String, dynamic>?;
+      final ref = (primary?['accountReference'] as String?)?.trim() ?? '';
+      if (ref.isNotEmpty) {
+        final snap = await _userAccountsCol(uid).doc(ref).get();
+        final data = snap.data();
+        if (data != null) return Map<String, dynamic>.from(data);
+        // Primary pointer exists but subcollection doc missing (legacy
+        // partial state): synthesize the return shape from the pointer +
+        // mirror doc if present.
+        final mirror = await FirebaseFirestore.instance.collection('monnify_reserved_accounts').doc(ref).get();
+        final mirrorData = mirror.data();
+        if (mirrorData != null) return Map<String, dynamic>.from(mirrorData);
+        return {
+          'accountReference': ref,
+          'accountNumber': primary?['accountNumber'] ?? '',
+          'primaryAccountNumber': primary?['accountNumber'] ?? '',
+          'bankCode': primary?['bankCode'] ?? '',
+          'primaryBankCode': primary?['bankCode'] ?? '',
+          'bankName': primary?['bankName'] ?? '',
+          'primaryBankName': primary?['bankName'] ?? '',
+          'accountName': primary?['accountName'] ?? '',
+          'accounts': const [],
+          'status': 'ACTIVE',
+          'provider': 'monnify',
+        };
+      }
+      final anySnap = await _userAccountsCol(uid).limit(1).get();
+      if (anySnap.docs.isNotEmpty) {
+        return Map<String, dynamic>.from(anySnap.docs.first.data());
+      }
+    } catch (e) {
+      _log('[Monnify] existing-account check failed (proceeding to create): $e');
+    }
+    return null;
+  }
+
+  Future<void> _persistReservedAccount(Map<String, dynamic> doc) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final ref = (doc['accountReference'] as String?)?.trim() ?? '';
+    if (uid == null || uid.isEmpty || ref.isEmpty) return;
+    try {
+      final db = FirebaseFirestore.instance;
+      final mirrorRef = db.collection('monnify_reserved_accounts').doc(ref);
+      final existingMirror = await mirrorRef.get();
+      final isNew = !existingMirror.exists;
+
+      final accounts = (doc['accounts'] as List?) ?? [];
+      final primaryAcct = accounts.isNotEmpty && accounts.first is Map
+          ? (accounts.first as Map).cast<String, dynamic>()
+          : <String, dynamic>{};
+      final accountNumber = (doc['primaryAccountNumber'] ?? primaryAcct['accountNumber'] ?? '').toString();
+      final bankCode = (doc['primaryBankCode'] ?? primaryAcct['bankCode'] ?? '').toString();
+      final bankName = (doc['primaryBankName'] ?? primaryAcct['bankName'] ?? '').toString();
+
+      final stored = <String, dynamic>{
+        'accountReference': ref,
+        'accountName': doc['accountName'] ?? '',
+        'customerEmail': doc['customerEmail'] ?? '',
+        'customerName': doc['customerName'] ?? '',
+        'currencyCode': doc['currencyCode'] ?? 'NGN',
+        'contractCode': doc['contractCode'] ?? '',
+        'collectionChannel': doc['collectionChannel'] ?? 'RESERVED_ACCOUNT',
+        'reservationReference': doc['reservationReference'] ?? '',
+        'status': doc['status'] ?? 'ACTIVE',
+        'accounts': accounts,
+        'primaryAccountNumber': accountNumber,
+        'primaryBankCode': bankCode,
+        'primaryBankName': bankName,
+        'bvn': doc['bvn'] ?? '',
+        'provider': 'monnify',
+        'uid': uid,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (isNew) {
+        stored['totalReceived'] = 0;
+        stored['totalWithdrawn'] = 0;
+        stored['createdAt'] = FieldValue.serverTimestamp();
+      }
+
+      final batch = db.batch();
+      batch.set(_userAccountsCol(uid).doc(ref), stored, SetOptions(merge: true));
+      batch.set(mirrorRef, stored, SetOptions(merge: true));
+      batch.set(db.collection('users').doc(uid), {
+        'primaryVirtualAccount': {
+          'accountReference': ref,
+          'accountNumber': accountNumber,
+          'bankCode': bankCode,
+          'bankName': bankName,
+          'accountName': doc['accountName'] ?? '',
+          if (isNew) 'balance': 0,
+        },
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      await batch.commit();
+      _log('[Monnify] persisted reserved account $ref for $uid (new=$isNew)');
+    } catch (e) {
+      // Non-fatal: the account exists at Monnify and the caller still gets
+      // success; the next create attempt re-runs the existing-check and
+      // re-persists. Never fail a successful creation on persistence.
+      _log('[Monnify] persist failed for $ref: $e');
+    }
+  }
+
+  // LIST USER'S RESERVED ACCOUNTS — persisted by _persistReservedAccount.
+  Stream<dynamic> watchUserAccounts(String uid) => _userAccountsCol(uid)
+      .snapshots()
+      .map((snap) => snap.docs.map((d) => d.data()).toList());
+
+  Future<dynamic> getUserAccountsOnce(String uid) async {
+    try {
+      final snap = await _userAccountsCol(uid).limit(5).get();
+      return snap.docs.map((d) => d.data()).toList();
+    } catch (_) {
+      return [];
+    }
+  }
 
   Future<double> getReservedAccountBalance(String accountReference) async {
     // Firestore-backed balance tracking removed — app must manage its own persistence.

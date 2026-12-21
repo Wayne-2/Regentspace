@@ -359,6 +359,32 @@ export const monnifyCreateReservedAccount = handle(async (req) => {
 });
 
 // -------------------------------------------------------
+// 1b) monnifyGetReservedAccount — retrieve an existing reserved account
+// -------------------------------------------------------
+export const monnifyGetReservedAccount = handle(async (req) => {
+  const auth = await authenticate(req);
+  if (auth instanceof Response) return auth;
+  const cfgOrError = monnifyEnv();
+  if (cfgOrError instanceof Response) return cfgOrError;
+  const tokenOrErrorResult = await tokenOrError(cfgOrError);
+  if (tokenOrErrorResult instanceof Response) return tokenOrErrorResult;
+
+  const reference = trimStr(req.data?.reference ?? req.data?.accountReference);
+  if (!reference) {
+    return errorJson(400, "missing_fields", "Missing required field(s): reference", { missing: ["reference"] });
+  }
+  const url = `${cfgOrError.baseUrl}/api/v2/bank-transfer/reserved-accounts/${encodeURIComponent(reference)}`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { "Authorization": `Bearer ${tokenOrErrorResult}` },
+  });
+  if (!res.ok) return await forwardMonnifyError(res, "getReservedAccount");
+  logStage("get_reserved_account_success", { uid: auth.uid });
+  const data = await res.json();
+  return data.responseBody || data;
+});
+
+// -------------------------------------------------------
 // 2) monnifyInitTransaction
 // -------------------------------------------------------
 export const monnifyInitTransaction = handle(async (req) => {
@@ -718,6 +744,7 @@ export const monnifyWebhook = handle(async (req) => {
 // -------------------------------------------------------
 export default {
   monnifyCreateReservedAccount,
+  monnifyGetReservedAccount,
   monnifyInitTransaction,
   monnifyGetBanks,
   monnifyInitPayment,

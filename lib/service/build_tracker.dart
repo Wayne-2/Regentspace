@@ -170,11 +170,15 @@ class BuildTracker {
     final appId = buildJson['app']['id'] ?? 'default';
     final uid = FirebaseAuth.instance.currentUser?.uid;
 
-    final response = await http.post(
-      Uri.parse('$kBuildServerUrl/build'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(buildJson),
-    );
+    // Bounded so the persistent "Starting build…" snackbar in the Canva
+    // always resolves (success or the error path) within 30s.
+    final response = await http
+        .post(
+          Uri.parse('$kBuildServerUrl/build'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(buildJson),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode != 200) {
       throw Exception('Build server error: ${response.statusCode}');

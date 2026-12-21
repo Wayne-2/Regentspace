@@ -19,7 +19,6 @@ import 'service/build_tracker.dart';
 import 'service/app_notifications.dart';
 import 'service/notification_store.dart';
 import 'theme/app_theme.dart';
-import 'components/app_logo.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -307,7 +306,16 @@ class _LoadingpageState extends State<Loadingpage> {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const AppLogo(size: 152, float: true),
+                  Container(
+                    decoration: const BoxDecoration(
+                      image: DecorationImage(
+                        fit: BoxFit.contain,
+                        image: AssetImage('assets/logo.png'),
+                      ),
+                    ),
+                    width: 134,
+                    height: 288,
+                  ),
                   const SizedBox(height: 50),
                   FittedBox(
                     fit: BoxFit.scaleDown,
