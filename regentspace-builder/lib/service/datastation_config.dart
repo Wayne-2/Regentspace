@@ -7,11 +7,13 @@ import 'app_tenant.dart';
 /// All DataStation API keys must remain on the server.
 /// Never embed DataStation API keys in Flutter source code, APKs, generated JSON or public configuration.
 ///
-/// API notes (verified against datastation.com.ng):
-/// - Base URL: https://datastation.com.ng/api
-/// - Auth: `Authorization: Bearer <API_KEY>` (server responds
-///   `WWW-Authenticate: Bearer realm="api"` when unauthenticated).
-/// - Routes confirmed live: /topup/ /data/ /cable/ /disco/ /network/ /user/ /history/
+/// API notes (per https://datastationapi.com/documentation/):
+/// - Base URL: https://datastationapi.com/api
+/// - Auth: `Authorization: Token <API_KEY>` (DRF token auth; get your
+///   token from the DataStation dashboard — never embed it in source).
+/// - Purchase routes: /topup/ /data/ /cable/ /disco/ /network/ /user/ /history/
+/// - Meter validation: GET /ajax/validate_meter_number/
+///   ?meternumber=&disconame=&mtype= (docs excerpt provided by the team).
 class DataStationConfig {
   DataStationConfig._();
 
@@ -25,7 +27,7 @@ class DataStationConfig {
     if (fs != null && fs.isNotEmpty) return fs;
     const env = String.fromEnvironment('DATASTATION_BASE_URL');
     if (env.isNotEmpty) return env;
-    return 'https://datastation.com.ng/api';
+    return 'https://datastationapi.com/api';
   }
 
   static String get apiKey {

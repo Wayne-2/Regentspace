@@ -15,6 +15,14 @@ void _log(Object? message) {
 ///
 /// Get these from https://app.monnify.com → Settings → API Keys & Contract Code.
 /// Sandbox: https://sandbox.monnify.com  Live: https://api.monnify.com
+///
+/// Parity with the main RegentSpace app:
+/// - Release builds NEVER call Monnify directly (secrets must not ship in
+///   the APK) — they go through the Railway proxy (`useDirect` forced
+///   false in release), which holds live keys + merchant BVN server-side.
+/// - Direct mode remains available in debug for local sandbox testing.
+/// - Config is only fetched from Firestore in non-release builds (the
+///   doc holds live secrets; rules must deny client reads in prod).
 class MonnifyConfig {
   MonnifyConfig._();
 
@@ -55,13 +63,17 @@ class MonnifyConfig {
     return '';
   }
 
+  /// True only in debug builds when explicitly enabled. A shipped app must
+  /// never call Monnify directly: the API secret would be extractable from
+  /// the APK. Release builds always use the Railway proxy.
   static bool get useDirect {
+    if (kReleaseMode) return false;
     final fs = _firestoreCache?['useDirect'];
     if (fs is bool) return fs;
     if (fs is String) return fs.toLowerCase() == 'true';
     const env = String.fromEnvironment('MONNIFY_USE_DIRECT');
     if (env.isNotEmpty) return env.toLowerCase() == 'true';
-    return true;
+    return false;
   }
 
   static const String fnCreateReservedAccount = 'monnifyCreateReservedAccount';
@@ -69,6 +81,9 @@ class MonnifyConfig {
   static const String fnWebhook = 'monnifyWebhook';
 
   static Future<void> loadFromFirestore() async {
+    // Release builds go through the Railway proxy, which holds the
+    // credentials server-side. Never fetch Monnify secrets onto the device.
+    if (kReleaseMode) return;
     try {
       final path = 'apps/${AppTenant.platformAppId}/config/monnify';
       _log('[MonnifyConfig] Loading from Firestore path: $path');
@@ -89,8 +104,13 @@ class MonnifyConfig {
     await loadFromFirestore();
   }
 
+  /// In proxy mode the server holds the credentials, so the app is always
+  /// considered configured; a missing server config surfaces as a clear
+  /// error from the Railway functions at call time.
   static bool get isConfigured =>
-      apiKey.isNotEmpty && secretKey.isNotEmpty && contractCode.isNotEmpty && baseUrl.isNotEmpty;
+      useDirect
+          ? apiKey.isNotEmpty && secretKey.isNotEmpty && contractCode.isNotEmpty && baseUrl.isNotEmpty
+          : true;
 
   static String get debugStatus => 'MonnifyConfig[isConfigured=$isConfigured, baseUrl=$baseUrl, apiKey=${apiKey.isEmpty ? "EMPTY" : "SET"}, secretKey=${secretKey.isEmpty ? "EMPTY" : "SET"}, contractCode=${contractCode.isEmpty ? "EMPTY" : "SET"}]';
 

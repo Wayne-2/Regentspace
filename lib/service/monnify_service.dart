@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'app_notifications.dart';
 import 'monnify_config.dart';
 import 'monnify_error.dart';
 
@@ -282,7 +283,12 @@ class MonnifyService {
       return existingAccount;
     }
 
-    final ref = (accountReference ?? 'REGENT_${DateTime.now().millisecondsSinceEpoch}').replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    // Deterministic per-user reference: retries/reinstalls reuse the same
+    // reference, so an account that exists at Monnify but not yet in
+    // Firestore can be fetched back automatically (GET by reference) —
+    // no manual "recover by ID" step for the user.
+    final derivedRef = _derivedReference(currentUser?.uid ?? '');
+    final ref = (accountReference ?? derivedRef).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     final payload = {
       'accountReference': ref,
       'accountName': resolvedAccountName,
@@ -350,37 +356,27 @@ class MonnifyService {
         );
       }
       if (res.statusCode == 422 && res.body.toLowerCase().contains('cannot reserve more than')) {
-        _log('[Monnify] customer "$resolvedEmail already has reserved account — returning existing info from response');
-        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-        monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
-        final result = {
-          'accountReference': monnifyRes['accountReference'] ?? ref,
-          'accountName': monnifyRes['accountName'] ?? resolvedAccountName,
-          'customerEmail': resolvedEmail,
-          'customerName': resolvedName,
-          'currencyCode': currencyCode,
-          'contractCode': cc,
-          'collectionChannel': monnifyRes['collectionChannel'] ?? 'RESERVED_ACCOUNT',
-          'reservationReference': monnifyRes['reservationReference'] ?? '',
-          'status': monnifyRes['status'] ?? 'ACTIVE',
-          'accounts': (monnifyRes['accounts'] as List?) ?? [],
-          'primaryAccountNumber': monnifyRes['primaryAccountNumber'] ?? '',
-          'primaryBankCode': monnifyRes['primaryBankCode'] ?? '',
-          'primaryBankName': monnifyRes['primaryBankName'] ?? '',
-          'bvn': bvn ?? '',
-          'provider': 'monnify',
-          'raw': monnifyRes,
-          'createdAt': DateTime.now().toIso8601String(),
-          'updatedAt': DateTime.now().toIso8601String(),
-        };
-        await _persistReservedAccount(result);
-        return result;
+        _log('[Monnify] customer "$resolvedEmail" already has a reserved account — fetching it back by deterministic reference');
+        final recovered = await _tryRecoverDerived();
+        if (recovered != null) return recovered;
+        throw MonnifyException.fromHttp(
+          operation: 'createReservedAccount',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v2/bank-transfer/reserved-accounts',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+        );
       }
       final decoded = jsonDecode(res.body) as Map<String, dynamic>;
       if (res.statusCode < 200 || res.statusCode >= 300) {
         String? hint;
         if (res.statusCode == 401) hint = 'Sandbox keys only work with https://sandbox.monnify.com, live keys only with https://api.monnify.com. Check baseUrl matches where the apiKey/secretKey were copied from. Trim spaces.';
         if (res.statusCode == 400 && res.body.toLowerCase().contains('contract')) hint = 'contractCode may be invalid/empty. Copy it exactly from Monnify Dashboard → Settings → Contract Code, no spaces, from the same environment (sandbox/live) as baseUrl.';
+        if (res.statusCode == 422) {
+          final recovered = await _tryRecoverDerived();
+          if (recovered != null) return recovered;
+        }
         throw MonnifyException.fromHttp(
           operation: 'createReservedAccount',
           endpoint: uri.toString(),
@@ -404,6 +400,12 @@ class MonnifyService {
         // with body {"error":"Monnify 400: ..."}. MonnifyException.fromHttp
         // unwraps that so the real Monnify status/code/message (and a
         // copyable support report) reach the UI instead of an opaque 502.
+        if (res.statusCode == 409 ||
+            res.statusCode == 422 ||
+            res.body.contains('cannot reserve more than')) {
+          final recovered = await _tryRecoverDerived();
+          if (recovered != null) return recovered;
+        }
         throw MonnifyException.fromHttp(
           operation: 'createReservedAccount',
           endpoint: uri.toString(),
@@ -535,6 +537,24 @@ class MonnifyService {
   CollectionReference<Map<String, dynamic>> _userAccountsCol(String uid) =>
       FirebaseFirestore.instance.collection('users').doc(uid).collection('monnifyAccounts');
 
+  /// Deterministic per-user accountReference. Same user → same reference
+  /// across retries/reinstalls, which makes automatic retrieval possible:
+  /// Monnify has no list-by-email endpoint, only GET by reference.
+  static String _derivedReference(String uid) =>
+      'REGENT_${uid.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}';
+
+  /// Best-effort fetch of this user's account from Monnify by deterministic
+  /// reference (persists on success). Null when not found/unreachable.
+  Future<Map<String, dynamic>?> _tryRecoverDerived() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return null;
+    try {
+      return await recoverReservedAccountByReference(_derivedReference(uid));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>?> _findExistingAccount() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return null;
@@ -570,6 +590,16 @@ class MonnifyService {
       if (anySnap.docs.isNotEmpty) {
         return Map<String, dynamic>.from(anySnap.docs.first.data());
       }
+      // Firestore has nothing (account created before persistence existed,
+      // or after a reinstall): fetch it from Monnify by the deterministic
+      // per-user reference and persist it — fully automatic recovery.
+      try {
+        final recovered = await recoverReservedAccountByReference(_derivedReference(uid));
+        return recovered;
+      } catch (_) {
+        // Not created at Monnify yet (or unreachable) — caller proceeds
+        // to create it with the same deterministic reference.
+      }
     } catch (e) {
       _log('[Monnify] existing-account check failed (proceeding to create): $e');
     }
@@ -580,7 +610,7 @@ class MonnifyService {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     final ref = (doc['accountReference'] as String?)?.trim() ?? '';
     if (uid == null || uid.isEmpty || ref.isEmpty) return;
-    try {
+    Future<void> writeOnce() async {
       final db = FirebaseFirestore.instance;
       final mirrorRef = db.collection('monnify_reserved_accounts').doc(ref);
       final existingMirror = await mirrorRef.get();
@@ -635,11 +665,33 @@ class MonnifyService {
       }, SetOptions(merge: true));
       await batch.commit();
       _log('[Monnify] persisted reserved account $ref for $uid (new=$isNew)');
+      // Notify exactly once when an account first becomes active
+      // in the app — single choke point covering manual create, deferred
+      // post-verification create, Google signup, and auto-recovery.
+      if (isNew) {
+        try {
+          await AppNotifications.virtualAccountCreated(
+            bankName: bankName.isNotEmpty ? bankName : 'Monnify',
+            accountNumber: accountNumber,
+          );
+        } catch (_) {}
+      }
+    }
+
+    try {
+      await writeOnce();
     } catch (e) {
-      // Non-fatal: the account exists at Monnify and the caller still gets
-      // success; the next create attempt re-runs the existing-check and
-      // re-persists. Never fail a successful creation on persistence.
-      _log('[Monnify] persist failed for $ref: $e');
+      debugPrint('[Monnify] persist failed for $ref: $e — retrying once');
+      try {
+        await writeOnce();
+      } catch (e2) {
+        // Non-fatal: the account exists at Monnify under $ref and the
+        // caller still gets success; the next create attempt
+        // auto-recovers it by deterministic reference (see
+        // _findExistingAccount) and re-persists. Never fail a successful
+        // Monnify creation on local persistence.
+        debugPrint('[Monnify] persist retry failed for $ref: $e2');
+      }
     }
   }
 
@@ -657,10 +709,23 @@ class MonnifyService {
     }
   }
 
+  /// Net available balance (totalReceived − totalWithdrawn) from the
+  /// Firestore mirror, fetched from the server. The mirror is updated by
+  /// the Monnify webhook (Railway proxy persists transactions), so this is
+  /// the same source the dashboard/finance streams render — calling it
+  /// after a forced server fetch is what makes pull-to-refresh current.
   Future<double> getReservedAccountBalance(String accountReference) async {
-    // Firestore-backed balance tracking removed — app must manage its own persistence.
-    throw UnimplementedError('getReservedAccountBalance: app must manage its own balance persistence. '
-    'See: migrate Firebase Firestore usage to app-layer persistence.');
+    if (accountReference.trim().isEmpty) return 0;
+    final snap = await FirebaseFirestore.instance
+        .collection('monnify_reserved_accounts')
+        .doc(accountReference.trim())
+        .get(const GetOptions(source: Source.server));
+    final data = snap.data();
+    if (data == null) return 0;
+    final received = (data['totalReceived'] as num?)?.toDouble() ?? 0;
+    final withdrawn = (data['totalWithdrawn'] as num?)?.toDouble() ?? 0;
+    final net = received - withdrawn;
+    return net < 0 ? 0 : net;
   }
 
   // ---------------------------------------------------------------------------

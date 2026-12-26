@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../service/build_tracker.dart';
 import '../../theme/app_theme.dart';
@@ -16,8 +15,8 @@ import '../../components/install_app_sheet.dart';
 ///
 /// - Latest build drives the banner: app icon/name, status pill, elapsed
 ///   timer while building, sanitized error detail on failure.
-/// - Actions identical to the old banner: Cancel (building), Download
-///   (completed), dismiss (terminal states).
+/// - Actions: Cancel (building), dismiss (terminal states); the pulsing
+///   Ready pill is the install tap target (opens the install sheet).
 /// - Tapping the banner opens the app preview/install page; when there
 ///   are older builds, their icons appear as a small tappable stack in
 ///   the meta row (each opens its own preview).
@@ -124,22 +123,6 @@ class _YourAppsSectionState extends State<YourAppsSection> {
         ],
       ),
     );
-  }
-
-  Future<void> _download(BuildContext context, BuildInfo build) async {
-    final raw = build.downloadUrl!;
-    // downloadUrl is normally relative ('/download/…'); don't corrupt it
-    // if the server ever returns an absolute URL.
-    final url = raw.startsWith('http') ? Uri.parse(raw) : Uri.parse('$kBuildServerUrl$raw');
-    final opened = await launchUrl(url, mode: LaunchMode.externalApplication);
-    if (!opened && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-              'Could not open the download link. The APK may no longer be on the build server — please rebuild.'),
-        ),
-      );
-    }
   }
 
   @override
@@ -272,7 +255,12 @@ class _YourAppsSectionState extends State<YourAppsSection> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              _MiniStatusPill(status: latest.status),
+                              _MiniStatusPill(
+                                status: latest.status,
+                                onTap: isCompleted
+                                    ? () => showInstallAppSheet(context, latest)
+                                    : null,
+                              ),
                             ],
                           ),
                           const SizedBox(height: 2),
@@ -348,27 +336,9 @@ class _YourAppsSectionState extends State<YourAppsSection> {
                         ),
                       ),
                     ],
-                    if (isCompleted && latest.downloadUrl != null) ...[
-                      const SizedBox(width: 8),
-                      GestureDetector(
-                        onTap: () => _download(context, latest),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF00875A),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.download_rounded, size: 14, color: Colors.white),
-                              SizedBox(width: 4),
-                              Text('Download', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
+                    // (No separate Download button — the pulsing Ready pill
+                    // in the title row is the install tap target, and the
+                    // install sheet it opens carries the download options.)
                     if (isCompleted || isFailed || isCancelled) ...[
                       const SizedBox(width: 4),
                       GestureDetector(
@@ -414,7 +384,13 @@ class _YourAppsSectionState extends State<YourAppsSection> {
 
 class _MiniStatusPill extends StatelessWidget {
   final String status;
-  const _MiniStatusPill({required this.status});
+
+  /// When set (completed builds), the pill becomes the banner's
+  /// download/install affordance — tapping it opens the install sheet,
+  /// replacing the old separate Download button.
+  final VoidCallback? onTap;
+
+  const _MiniStatusPill({required this.status, this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -424,11 +400,13 @@ class _MiniStatusPill extends StatelessWidget {
       'cancelled' => ('Cancelled', const Color(0xFF757575)),
       _ => ('Building', AppColors.primary),
     };
-    final pill = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    final tappable = onTap != null;
+    Widget pill = Container(
+      padding: EdgeInsets.symmetric(horizontal: tappable ? 10 : 8, vertical: tappable ? 6 : 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: color.withValues(alpha: tappable ? 0.16 : 0.12),
         borderRadius: BorderRadius.circular(99),
+        border: tappable ? Border.all(color: color.withValues(alpha: 0.35)) : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -443,13 +421,24 @@ class _MiniStatusPill extends StatelessWidget {
             label,
             style: TextStyle(fontFamily: 'DMSans', fontSize: 10, fontWeight: FontWeight.w700, color: color),
           ),
+          if (tappable) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.download_rounded, size: 12, color: color),
+          ],
         ],
       ),
     );
-    if (status != 'completed') return pill;
-    // Gentle pulse on ready apps — subtle, premium, not noisy.
-    return pill
-        .animate(onPlay: (controller) => controller.repeat(reverse: true))
-        .scaleXY(begin: 1, end: 1.07, duration: 1100.ms, curve: Curves.easeInOut);
+    if (status == 'completed') {
+      // Gentle pulse on ready apps — subtle, premium, not noisy.
+      pill = pill
+          .animate(onPlay: (controller) => controller.repeat(reverse: true))
+          .scaleXY(begin: 1, end: 1.07, duration: 1100.ms, curve: Curves.easeInOut);
+    }
+    if (!tappable) return pill;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: pill,
+    );
   }
 }

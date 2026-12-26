@@ -104,7 +104,7 @@ class AppNotifications {
 
   // ─── Invites / Growth ───
 
-  // ─── VTPass Services ───
+  // ─── VTU Services (DataStation) ───
 
   static Future<void> airtimePurchased({required String network, required String amount}) =>
       _show('Airtime purchased', '₦$amount $network airtime was successful.');

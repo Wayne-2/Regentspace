@@ -187,10 +187,13 @@ class BuildTracker {
     final data = jsonDecode(response.body);
     final buildId = data['buildId'] as String;
 
-    // Write app metadata to builder Firestore so dashboard can query it
+    // Write app metadata to builder Firestore so the dashboard (and the
+    // matching generated app, which self-registers the same doc) find it.
     if (uid != null) {
       try {
         final builderDb = await BuilderFirestore.instance;
+        final appMeta = buildJson['app'] as Map?;
+        final themeMeta = buildJson['theme'] as Map?;
         await builderDb
             .collection('apps')
             .doc('regentspace-builder')
@@ -199,8 +202,13 @@ class BuildTracker {
             .set({
           'createdBy': uid,
           'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
           'appName': appName,
           'appId': appId,
+          'packageName': appMeta?['packageName'] ?? '',
+          'version': appMeta?['version'] ?? '1.0.0',
+          'primaryColorHex': themeMeta?['primaryColor'] ?? '',
+          'accentColorHex': themeMeta?['accentColor'] ?? '',
         }, SetOptions(merge: true));
       } catch (e) {
         debugPrint('[BuildTracker] Builder Firestore write failed: $e');

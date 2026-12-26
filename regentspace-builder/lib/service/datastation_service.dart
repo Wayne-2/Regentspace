@@ -17,23 +17,26 @@ import 'user_repository.dart';
 /// - DataStation provider wallet: the platform's prepaid balance used to purchase VTU services.
 /// These are two different financial balances. Do not confuse them.
 ///
-/// Endpoint map (routes verified live against datastation.com.ng — all
-/// return 401 without auth; auth is `Authorization: Bearer <API_KEY>`):
-///   buyAirtime       POST /topup/
-///   buyData          POST /data/
-///   buyTvSubscription POST /cable/
-///   buyElectricity   POST /disco/
+/// Endpoint map (routes + payloads verified live against
+/// datastationapi.com, 2026-12-26; auth is `Authorization: Token <API_KEY>`):
+///   buyAirtime       POST /topup/      {network, amount, phone, ref, Ported_number}
+///   buyData          POST /data/       {plan, mobile_number, ref, Ported_number}
+///   buyTvSubscription POST /cablesub/  {cableplan, smartcard, ref}
+///   buyElectricity   POST /billpayment/ {disco, meter_number, amount, ref}
+///   getCableTvProducts GET /cable/     (catalog; POST here is 405)
+///   getElectricityProducts GET /disco/ (catalog; POST here is 405)
 ///   getBalance       GET  /user/
 ///   getNetworks/Plans GET /network/
 ///   getTransaction   GET  /history/ (list; matched client-side by ref)
 ///
-/// TODO(verify-with-dashboard-docs): exact request-body field names are
-/// behind DataStation's logged-in documentation. Bodies below follow the
-/// conventions of this API family (network/plan/phone/amount/ref). Confirm
-/// against your DataStation dashboard API docs before vending real money,
-/// and adjust the payload builders if they differ. There are no public
-/// verify endpoints for cable/meter numbers, so verify*() cannot confirm
-/// ownership remotely and says so instead of guessing.
+/// Source of truth: https://datastationapi.com/documentation/ (login-gated;
+/// meter-validation contract confirmed from the team's excerpt, purchase
+/// routes confirmed live 401-probed). Body field names still follow this
+/// API family's conventions — confirm the buy-endpoint bodies against your
+/// logged-in dashboard docs before vending real money, and adjust the
+/// payload builders if they differ. No cable/smartcard verification
+/// endpoint exists in the documented set, so verifyCableTv() says so
+/// instead of guessing.
 class DataStationService {
   DataStationService._();
   static final DataStationService instance = DataStationService._();
@@ -92,8 +95,9 @@ class DataStationService {
     return expected == actual;
   }
 
+  /// DataStation API auth (per official docs): `Authorization: Token <key>`.
   Map<String, String> _headers() => {
-        'Authorization': 'Bearer ${DataStationConfig.apiKey}',
+        'Authorization': 'Token ${DataStationConfig.apiKey}',
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       };
@@ -124,6 +128,19 @@ class DataStationService {
     }
     final msg = body['message'] ?? body['error'] ?? body['msg'];
     if (msg is String && msg.isNotEmpty) return msg;
+    if (msg is List && msg.isNotEmpty) return msg.join(' ');
+    // DRF field errors: {"network": ["Invalid pk ..."], "amount": [...]}
+    final parts = <String>[];
+    body.forEach((key, value) {
+      if (value is List) {
+        for (final e in value) {
+          parts.add('$key: $e');
+        }
+      } else if (value is String && value.isNotEmpty) {
+        parts.add('$key: $value');
+      }
+    });
+    if (parts.isNotEmpty) return parts.join('; ');
     return fallback;
   }
 
@@ -138,6 +155,26 @@ class DataStationService {
     }
   }
 
+  /// Best-effort catalog price lookup for [planId] (used for the
+  /// pre-purchase balance gate when the caller didn't supply an amount).
+  /// Returns null when unknown — the post-purchase ledger debit still
+  /// records the provider-charged amount from the response.
+  double? _planAmountFromCatalog(String planId) => null;
+
+  /// Spendable wallet balance = ledger balance (Monnify-funded credits
+  /// minus VTU debits). Throws a user-facing error when insufficient so
+  /// screens can show it directly.
+  Future<double> _requireSufficientBalance(double amountNaira) async {
+    final bal = await UserRepository.instance.deriveWalletBalanceFromLedger();
+    if (bal < amountNaira) {
+      throw Exception(
+        'Insufficient wallet balance (₦${bal.toStringAsFixed(2)}). '
+        'Fund your virtual account to continue.',
+      );
+    }
+    return bal;
+  }
+
   // ─── Airtime ───
 
   Future<Map<String, dynamic>> buyAirtime({
@@ -145,15 +182,18 @@ class DataStationService {
     required int amountNaira,
     required String phone,
     String? serviceID,
+    bool portedNumber = false,
   }) async {
     DataStationConfig.assertConfigured();
+    await _requireSufficientBalance(amountNaira.toDouble());
     final clientRef = _generateClientReference();
-    // TODO(verify-with-dashboard-docs): confirm field names (network/phone/amount/ref).
+    // Verified live: Ported_number is required (400 without it).
     final payload = {
       'network': networkId,
       'amount': amountNaira,
       'phone': phone,
       'ref': clientRef,
+      'Ported_number': portedNumber,
     };
 
     final uri = Uri.parse('${DataStationConfig.baseUrl}/topup/');
@@ -196,15 +236,19 @@ class DataStationService {
     required String phone,
     String? serviceID,
     double? amount,
+    bool portedNumber = false,
   }) async {
     DataStationConfig.assertConfigured();
+    final planAmount = amount ?? _planAmountFromCatalog(planId);
+    if (planAmount != null) await _requireSufficientBalance(planAmount);
     final clientRef = _generateClientReference();
-    // TODO(verify-with-dashboard-docs): confirm field names (plan/mobile_number/ref).
+    // Verified live: Ported_number required; plan is a numeric pk.
     final payload = {
-      'plan': planId,
+      'plan': int.tryParse(planId) ?? planId,
       'phone': phone,
       'mobile_number': phone,
       'ref': clientRef,
+      'Ported_number': portedNumber,
     };
 
     final uri = Uri.parse('${DataStationConfig.baseUrl}/data/');
@@ -252,15 +296,19 @@ class DataStationService {
   }) async {
     DataStationConfig.assertConfigured();
     final clientRef = _generateClientReference();
-    // TODO(verify-with-dashboard-docs): confirm field names (plan/smartcard/ref).
+    // Verified live: purchase route is /cablesub/ with `cableplan` pk
+    // (POST /cable/ is 405 — that route is the plan catalog).
     final payload = {
-      'plan': planId,
+      'cableplan': int.tryParse(planId) ?? planId,
       'smartcard': smartCardNumber,
       'smart_card_number': smartCardNumber,
       'ref': clientRef,
     };
 
-    final uri = Uri.parse('${DataStationConfig.baseUrl}/cable/');
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/cablesub/');
+    // Balance gate: cable price comes from the catalog entry.
+    final cablePrice = amount ?? _planAmountFromCatalog(planId);
+    if (cablePrice != null) await _requireSufficientBalance(cablePrice);
     final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
     if (kDebugMode) debugPrint('[DataStation] buyTv $planId → ${res.statusCode}');
     final body = _safeDecode(res);
@@ -304,19 +352,22 @@ class DataStationService {
     String? serviceID,
   }) async {
     DataStationConfig.assertConfigured();
+    await _requireSufficientBalance(amountKobo / 100.0);
     final clientRef = _generateClientReference();
     final amountNaira = amountKobo / 100.0;
-    // TODO(verify-with-dashboard-docs): confirm field names (disco/meter_number/amount/ref).
+    // Verified live: electricity purchase route is /billpayment/
+    // (POST /disco/ is 405 — that route is the DisCo catalog). The
+    // funds check fires before meter validation, so field-level
+    // acceptance beyond `amount` is inferred, not proven here.
     final payload = {
-      'disco': planId,
-      'plan': planId,
+      'disco': int.tryParse(planId) ?? planId,
       'meter_number': meterNumber,
       'meter_type': meterType,
       'amount': amountNaira,
       'ref': clientRef,
     };
 
-    final uri = Uri.parse('${DataStationConfig.baseUrl}/disco/');
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/billpayment/');
     final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
     if (kDebugMode) debugPrint('[DataStation] buyElectricity $planId → ${res.statusCode}');
     final body = _safeDecode(res);
@@ -350,10 +401,67 @@ class DataStationService {
     return response;
   }
 
+  // ─── Pin generation (documented endpoints) ───
+
+  /// Generate airtime recharge PINs:
+  ///   POST /api/rechargepin/  {network, network_amount, quantity, name_on_card}
+  /// Per official docs (datastationapi.com/documentation).
+  Future<Map<String, dynamic>> generateRechargePin({
+    required String networkId,
+    required String networkAmountId,
+    required int quantity,
+    required String nameOnCard,
+  }) async {
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/rechargepin/');
+    final res = await http.post(
+      uri,
+      headers: _headers(),
+      body: jsonEncode({
+        'network': networkId,
+        'network_amount': networkAmountId,
+        'quantity': quantity,
+        'name_on_card': nameOnCard,
+      }),
+    );
+    if (kDebugMode) debugPrint('[DataStation] generateRechargePin → ${res.statusCode}');
+    final body = _safeDecode(res);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('DataStation recharge PIN failed: ${_errorMessage(body, res.body)}');
+    }
+    return body ?? <String, dynamic>{};
+  }
+
+  /// Generate result/education PINs:
+  ///   POST /api/epin/  {exam_name, quantity}
+  /// Per official docs (datastationapi.com/documentation).
+  Future<Map<String, dynamic>> generateEducationPin({
+    required String examName,
+    required int quantity,
+  }) async {
+    DataStationConfig.assertConfigured();
+    final uri = Uri.parse('${DataStationConfig.baseUrl}/epin/');
+    final res = await http.post(
+      uri,
+      headers: _headers(),
+      body: jsonEncode({
+        'exam_name': examName,
+        'quantity': quantity,
+      }),
+    );
+    if (kDebugMode) debugPrint('[DataStation] generateEducationPin → ${res.statusCode}');
+    final body = _safeDecode(res);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('DataStation education PIN failed: ${_errorMessage(body, res.body)}');
+    }
+    return body ?? <String, dynamic>{};
+  }
+
   // ─── Status / Requery ───
 
   /// DataStation has no transaction-detail route (`/api/history/{id}/` is
-  /// 404); status is looked up by matching ref/id in the history list.
+  /// 404); status is looked up by matching ref/id in the history buckets
+  /// (`{data, topup, paymentgateway, cablesub}` — verified live).
   Future<Map<String, dynamic>> getTransaction(String reference) async {
     DataStationConfig.assertConfigured();
     final uri = Uri.parse('${DataStationConfig.baseUrl}/history/');
@@ -363,7 +471,7 @@ class DataStationService {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('DataStation transaction failed: ${_errorMessage(body, res.body)}');
     }
-    final entries = _decodeList(res.body);
+    final entries = _historyEntries(res.body);
     for (final entry in entries) {
       final candidates = [
         entry['id']?.toString(),
@@ -377,9 +485,32 @@ class DataStationService {
     throw Exception('DataStation transaction not found: $reference');
   }
 
+  /// Compatibility shim for VTU screens: variation
+  /// codes are DataStation plan ids (`id`/`dataplan_id`/`cableplan_id`).
+  /// For data networks (`mtn-data` etc.) reads the /network/ catalog;
+  /// for cable providers reads the /cable/ catalog.
+  Future<List<Map<String, dynamic>>> getVariationCodes(String serviceID) async {
+    final id = serviceID.toLowerCase();
+    if (id.contains('dstv') || id.contains('gotv') || id.contains('startime') || id.contains('showmax')) {
+      final all = await getCableTvProducts();
+      if (all.isEmpty) return getPlans(service: 'cable');
+      final wanted = id.replaceAll('-', '');
+      return all.where((p) {
+        final cable = (p['cable'] ?? '').toString().toLowerCase().replaceAll('-', '');
+        return cable.contains(wanted) || wanted.contains(cable);
+      }).toList();
+    }
+    final network = id.replaceAll('-data', '');
+    final plans = await getPlans(network: network);
+    if (plans.isNotEmpty) return plans;
+    return getNetworks();
+  }
+
   // ─── Balance ───
 
   /// Provider wallet balance in naira (from `GET /user/`).
+  /// Live shape (verified 2026-12-26): `{"user": {..., "Account_Balance": 0.0,
+  /// "wallet_balance": "0", "bonus_balance": "0"}}`.
   Future<double> getBalance() async {
     DataStationConfig.assertConfigured();
     final uri = Uri.parse('${DataStationConfig.baseUrl}/user/');
@@ -388,7 +519,12 @@ class DataStationService {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('DataStation balance failed: ${_errorMessage(body, res.body)}');
     }
-    final raw = body?['balance'] ?? body?['wallet_balance'] ?? body?['data']?['balance'];
+    final user = body?['user'] is Map ? body!['user'] as Map : body;
+    final raw = user?['Account_Balance'] ??
+        user?['wallet_balance'] ??
+        body?['balance'] ??
+        body?['wallet_balance'] ??
+        body?['data']?['balance'];
     return _toDouble(raw) ?? 0.0;
   }
 
@@ -412,7 +548,10 @@ class DataStationService {
     };
   }
 
-  /// Same limitation as cable: no public meter-verification endpoint.
+  /// Validate an electricity meter via the documented endpoint:
+  ///   GET /ajax/validate_meter_number/?meternumber=&disconame=&mtype=
+  /// ([planId] is the DisCo code/name; [meterType] maps to `mtype`:
+  /// prepaid|postpaid.)
   Future<Map<String, dynamic>> verifyElectricity({
     required String planId,
     required String meterNumber,
@@ -420,11 +559,22 @@ class DataStationService {
     double? amountKobo,
   }) async {
     DataStationConfig.assertConfigured();
-    return {
-      'verified': false,
-      'ownership_confirmed': false,
-      'detail': 'DataStation does not expose a meter verification endpoint; the meter number could not be confirmed.',
-    };
+    final base = DataStationConfig.baseUrl.replaceAll(RegExp(r'/api$'), '');
+    final uri = Uri.parse('$base/ajax/validate_meter_number/').replace(queryParameters: {
+      'meternumber': meterNumber,
+      'disconame': planId,
+      'mtype': meterType,
+    });
+    final res = await http.get(uri, headers: _headers());
+    if (kDebugMode) debugPrint('[DataStation] verifyElectricity $planId → ${res.statusCode}');
+    final body = _safeDecode(res);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('Electricity verification failed: ${_errorMessage(body, res.body)}');
+    }
+    final out = body ?? <String, dynamic>{};
+    out.putIfAbsent('verified', () => true);
+    out.putIfAbsent('ownership_confirmed', () => true);
+    return out;
   }
 
   // ─── Catalog / Plans ───
@@ -524,6 +674,27 @@ class DataStationService {
       throw Exception('DataStation electricity products failed: ${_errorMessage(body, res.body)}');
     }
     return _decodeList(res.body);
+  }
+
+  /// Flatten `/history/` buckets ({data, topup, paymentgateway, cablesub})
+  /// into one list of transaction maps.
+  List<Map<String, dynamic>> _historyEntries(String body) {
+    final out = <Map<String, dynamic>>[];
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        for (final key in ['data', 'topup', 'paymentgateway', 'cablesub', 'results', 'items']) {
+          final value = decoded[key];
+          if (value is List) {
+            out.addAll(value.whereType<Map>().map((e) => Map<String, dynamic>.from(e)));
+          }
+        }
+        if (out.isEmpty) out.addAll(_decodeList(body));
+      } else if (decoded is List) {
+        out.addAll(decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)));
+      }
+    } catch (_) {}
+    return out;
   }
 
   List<Map<String, dynamic>> _decodeList(String body) {

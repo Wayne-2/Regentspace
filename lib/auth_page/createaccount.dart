@@ -242,7 +242,7 @@ class _CreateaccountpageState extends State<Createaccountpage> {
                   ),
                 );
               }
-              await AppNotifications.virtualAccountCreated(bankName: (doc['primaryBankName'] ?? 'Monnify').toString(), accountNumber: (doc['primaryAccountNumber'] ?? '').toString());
+              // (Notification fired centrally by MonnifyService on persist.)
             } catch (e) {
               debugPrint('Auto virtual account failed (google):\n${monnifySupportReportFor(e)}');
               if (mounted) {

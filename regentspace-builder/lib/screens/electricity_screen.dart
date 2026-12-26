@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../config/build_config.dart';
-import '../service/vtpass_config.dart';
-import '../service/vtpass_service.dart';
+import '../service/datastation_config.dart';
+import '../service/datastation_service.dart';
 import '../service/app_notifications.dart';
 
 class ElectricityScreen extends StatefulWidget {
@@ -73,12 +73,12 @@ class _ElectricityScreenState extends State<ElectricityScreen> {
       return;
     }
 
-    if (!VtpassConfig.isConfigured) {
-      await VtpassConfig.ensureConfigured();
-      if (!VtpassConfig.isConfigured) {
+    if (!DataStationConfig.isConfigured) {
+      await DataStationConfig.ensureConfigured();
+      if (!DataStationConfig.isConfigured) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('VTPass not configured.')),
+            const SnackBar(content: Text('DataStation not configured.')),
           );
         }
         return;
@@ -87,19 +87,15 @@ class _ElectricityScreenState extends State<ElectricityScreen> {
 
     setState(() => _loading = true);
     try {
-      final res = await VtpassService.instance.buyElectricity(
-        serviceID: _selectedDisco!,
-        variationCode: _selectedType!,
+      final res = await DataStationService.instance.buyElectricity(
+        planId: _selectedDisco!,
         meterNumber: meter,
-        amount: amount,
-        email: _emailController.text.trim().isNotEmpty ? _emailController.text.trim() : null,
+        amountKobo: (amount * 100).round(),
+        meterType: _selectedType!,
+        serviceID: _selectedDisco!,
       );
-      final content = res['content'];
-      final transactions = (content is Map<String, dynamic>)
-          ? (content['transactions'] as Map<String, dynamic>? ?? {})
-          : <String, dynamic>{};
-      final status = transactions['status'] ?? 'unknown';
-      final extras = transactions['extras'];
+      final status = res['status']?.toString() ?? 'unknown';
+      final extras = res['token'] ?? res['electricity_token'] ?? res['meter_token'];
       if (mounted) {
         await AppNotifications.electricityPurchased(disco: _selectedDisco!);
         if (!mounted) return;

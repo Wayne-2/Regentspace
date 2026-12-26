@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../config/build_config.dart';
-import '../service/vtpass_config.dart';
-import '../service/vtpass_service.dart';
+import '../service/datastation_config.dart';
+import '../service/datastation_service.dart';
 import '../service/app_notifications.dart';
 
 class CableTvScreen extends StatefulWidget {
@@ -42,7 +42,7 @@ class _CableTvScreenState extends State<CableTvScreen> {
       _selectedPlan = null;
     });
     try {
-      final plans = await VtpassService.instance.getVariationCodes(_selectedProvider!);
+      final plans = await DataStationService.instance.getVariationCodes(_selectedProvider!);
       if (mounted) setState(() => _plans = plans);
     } catch (e) {
       if (mounted) {
@@ -76,12 +76,12 @@ class _CableTvScreenState extends State<CableTvScreen> {
       return;
     }
 
-    if (!VtpassConfig.isConfigured) {
-      await VtpassConfig.ensureConfigured();
-      if (!VtpassConfig.isConfigured) {
+    if (!DataStationConfig.isConfigured) {
+      await DataStationConfig.ensureConfigured();
+      if (!DataStationConfig.isConfigured) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('VTPass not configured.')),
+            const SnackBar(content: Text('DataStation not configured.')),
           );
         }
         return;
@@ -90,17 +90,12 @@ class _CableTvScreenState extends State<CableTvScreen> {
 
     setState(() => _loading = true);
     try {
-      final res = await VtpassService.instance.buyTvSubscription(
-        serviceID: _selectedProvider!,
-        variationCode: _selectedPlan!,
+      final res = await DataStationService.instance.buyTvSubscription(
+        planId: _selectedPlan!,
         smartCardNumber: smartcard,
-        email: _emailController.text.trim().isNotEmpty ? _emailController.text.trim() : null,
+        serviceID: _selectedProvider!,
       );
-      final content = res['content'];
-      final transactions = (content is Map<String, dynamic>)
-          ? (content['transactions'] as Map<String, dynamic>? ?? {})
-          : <String, dynamic>{};
-      final status = transactions['status'] ?? 'unknown';
+      final status = res['status']?.toString() ?? 'unknown';
       if (mounted) {
         await AppNotifications.cableTvPurchased(provider: _selectedProvider!.toUpperCase());
         if (!mounted) return;

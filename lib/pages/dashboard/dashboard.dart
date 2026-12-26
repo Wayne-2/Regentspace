@@ -211,7 +211,11 @@ class _DashboardState extends State<Dashboard> {
                         : FirebaseFirestore.instance.collection('monnify_reserved_accounts').doc(acctRef).snapshots(),
                     builder: (context, acctSnap) {
                       final acctData = acctSnap.data?.data();
-                      final balance = (acctData?['totalReceived'] as num?) ?? (primary?['balance'] as num?) ?? 0;
+                      final received = (acctData?['totalReceived'] as num?)?.toDouble();
+                      final withdrawn = (acctData?['totalWithdrawn'] as num?)?.toDouble() ?? 0;
+                      final balance = received != null
+                          ? (received - withdrawn < 0 ? 0.0 : received - withdrawn)
+                          : (primary?['balance'] as num?) ?? 0;
                       final ts = (acctData?['lastPaymentAt'] as Timestamp?) ??
                           (acctData?['updatedAt'] as Timestamp?) ??
                           (userData?['updatedAt'] as Timestamp?);
@@ -1119,96 +1123,11 @@ class _UserListForGeneratedApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Live rail of every generated app owned by this creator (with
+    // per-app end-user counts), reading the builder project — see
+    // UserList in newusertab.dart.
     if (uid == null) return const UserList(appId: null);
-
-    return FutureBuilder<FirebaseFirestore>(
-      future: BuilderFirestore.instance,
-      builder: (context, dbSnap) {
-        if (dbSnap.connectionState == ConnectionState.waiting) {
-          return SizedBox(
-            height: 76,
-            child: Center(
-              child: Shimmer.fromColors(
-                baseColor: Colors.grey[300]!,
-                highlightColor: Colors.grey[100]!,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(width: 32, height: 32, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8))),
-                    const SizedBox(width: 12),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(width: 100, height: 10, color: Colors.white),
-                        const SizedBox(height: 6),
-                        Container(width: 60, height: 8, color: Colors.white),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-        final db = dbSnap.data;
-        if (db == null) {
-          return const SizedBox(
-            height: 76,
-            child: Center(child: Text('Config error', style: TextStyle(fontFamily: 'DMSans', fontSize: 12, color: Color(0xFFC62828)))),
-          );
-        }
-
-        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: db
-              .collection('apps')
-              .doc('regentspace-builder')
-              .collection('apps')
-              .where('createdBy', isEqualTo: uid)
-              .snapshots(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return SizedBox(
-                height: 76,
-                child: Center(
-                  child: Shimmer.fromColors(
-                    baseColor: Colors.grey[300]!,
-                    highlightColor: Colors.grey[100]!,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(width: 32, height: 32, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8))),
-                        const SizedBox(width: 12),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(width: 100, height: 10, color: Colors.white),
-                            const SizedBox(height: 6),
-                            Container(width: 60, height: 8, color: Colors.white),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }
-            final docs = snapshot.data?.docs ?? [];
-            if (docs.isEmpty) {
-              return const SizedBox(
-                height: 76,
-                child: Center(
-                  child: Text('No new user yet', style: TextStyle(fontFamily: 'DMSans', fontSize: 12, color: Color(0xFFAAAAAA))),
-                ),
-              );
-            }
-            final appId = docs.first.id;
-            return UserList(appId: appId);
-          },
-        );
-      },
-    );
+    return UserList(createdBy: uid);
   }
 }
 
@@ -1234,28 +1153,42 @@ class _PlayStoreUploadBanner extends StatelessWidget {
         final latest = builds.first;
         if (latest.status != 'completed') return const SizedBox.shrink();
 
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream:
-              FirebaseFirestore.instance.collection('users').doc(uid).snapshots(),
-          builder: (context, snap) {
-            final data = snap.data?.data();
-            final stored = data?['playstoreRequests'];
-            final requests = <String, dynamic>{
-              if (stored is Map)
-                for (final e in stored.entries) e.key.toString(): e.value,
-            };
-            final raw = requests[latest.appId];
-            final request = raw is Map
-                ? <String, dynamic>{
-                    for (final e in raw.entries) e.key.toString(): e.value,
-                  }
-                : null;
-            return Padding(
-              padding: const EdgeInsets.only(top: 16),
-              child: _PlayStoreBannerCard(buildInfo: latest, request: request),
-            );
-          },
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream:
+          FirebaseFirestore.instance.collection('users').doc(uid).snapshots(),
+      builder: (context, snap) {
+        final data = snap.data?.data();
+        final stored = data?['playstoreRequests'];
+        final requests = <String, dynamic>{
+          if (stored is Map)
+            for (final e in stored.entries) e.key.toString(): e.value,
+        };
+        final raw = requests[latest.appId];
+        final request = raw is Map
+            ? <String, dynamic>{
+                for (final e in raw.entries) e.key.toString(): e.value,
+              }
+            : null;
+        // Live ledger-derived balance for the >₦1,000 gate.
+        double balance = 0;
+        final ledger = data?['ledger'] as List? ?? [];
+        for (final entry in ledger) {
+          if (entry is! Map) continue;
+          final type = (entry['transactionType'] as String? ?? '').toLowerCase();
+          final amount = (entry['amount'] as num?)?.toDouble() ?? 0;
+          if (type == 'credit' || type == 'refund') balance += amount;
+          if (type == 'debit') balance -= amount;
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: _PlayStoreBannerCard(
+            buildInfo: latest,
+            request: request,
+            balance: balance,
+          ),
         );
+      },
+    );
       },
     );
   }
@@ -1264,10 +1197,21 @@ class _PlayStoreUploadBanner extends StatelessWidget {
 class _PlayStoreBannerCard extends StatelessWidget {
   final BuildInfo buildInfo;
   final Map<String, dynamic>? request;
-  const _PlayStoreBannerCard({required this.buildInfo, this.request});
+
+  /// Live ledger-derived wallet balance (gate: must be > ₦1,000).
+  final double balance;
+  const _PlayStoreBannerCard({
+    required this.buildInfo,
+    this.request,
+    this.balance = 0,
+  });
 
   bool get _requested => request != null;
-  String get _packageName => 'com.regent.${buildInfo.appId}';
+  String get _packageName =>
+      (buildInfo.packageName != null && buildInfo.packageName!.trim().isNotEmpty)
+          ? buildInfo.packageName!
+          : 'com.regent.${buildInfo.appId}';
+
 
   @override
   Widget build(BuildContext context) {
@@ -1393,6 +1337,12 @@ class _PlayStoreBannerCard extends StatelessWidget {
   }
 
   List<Widget> _buildCallToAction(BuildContext context) {
+    final eligible = balance > 1000;
+    final balanceText = NumberFormat.currency(
+      locale: 'en_NG',
+      symbol: '₦',
+      decimalDigits: 2,
+    ).format(balance);
     return [
       Text(
         'Your app is built and ready. Let the Regentspace team sign, list and upload it to Google Play on your behalf.',
@@ -1401,6 +1351,18 @@ class _PlayStoreBannerCard extends StatelessWidget {
           fontSize: 11.5,
           height: 1.4,
           color: Colors.white.withValues(alpha: 0.82),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        eligible
+            ? 'Wallet balance $balanceText — eligible for upload request.'
+            : 'Wallet balance $balanceText — fund over ₦1,000 to request an upload.',
+        style: TextStyle(
+          fontFamily: 'DMSans',
+          fontSize: 11,
+          height: 1.35,
+          color: Colors.white.withValues(alpha: 0.78),
         ),
       ),
       const SizedBox(height: 14),
@@ -1418,26 +1380,29 @@ class _PlayStoreBannerCard extends StatelessWidget {
         children: [
           Expanded(
             child: GestureDetector(
-              onTap: () => _openRequestSheet(context),
+              onTap: eligible ? () => _openRequestSheet(context) : null,
               child: Container(
                 height: 46,
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: eligible ? Colors.white : Colors.white.withValues(alpha: 0.35),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.cloud_upload_rounded,
-                        size: 18, color: Color(0xFF6C0090)),
-                    SizedBox(width: 8),
+                        size: 18,
+                        color: eligible ? const Color(0xFF6C0090) : const Color(0xFF6C0090).withValues(alpha: 0.6)),
+                    const SizedBox(width: 8),
                     Text(
-                      'Request Upload',
+                      eligible ? 'Request Upload' : 'Fund wallet to request',
                       style: TextStyle(
                         fontFamily: 'DMSans',
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFF6C0090),
+                        color: eligible
+                            ? const Color(0xFF6C0090)
+                            : const Color(0xFF6C0090).withValues(alpha: 0.6),
                       ),
                     ),
                   ],
@@ -1659,25 +1624,70 @@ class _PlayStoreRequestSheetState extends State<_PlayStoreRequestSheet> {
       setState(() => _error = 'Enter a valid contact email');
       return;
     }
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      setState(() => _error = 'Please sign in again.');
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
     final messenger = ScaffoldMessenger.of(context);
+    final build = widget.build;
+    final downloadUrl = build.downloadUrl != null && build.downloadUrl!.startsWith('http')
+        ? build.downloadUrl!
+        : build.downloadUrl != null
+            ? '$kBuildServerUrl${build.downloadUrl}'
+            : '';
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) throw Exception('not signed in');
+      // Client-side pre-check (server re-verifies authoritatively).
+      final balance = await UserRepository.instance.deriveWalletBalanceFromLedger();
+      if (balance <= 1000) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _error =
+              'Your wallet balance (₦${balance.toStringAsFixed(2)}) must be over ₦1,000. Fund your virtual account and try again.';
+        });
+        return;
+      }
+
+      // Server: verifies ID token + balance, records the request, and
+      // forwards app + account details via Resend to
+      // regentspaceapi@gmail.com. Falls back to the local Firestore
+      // record when the worker isn't configured (keep request durable).
+      String? requestId;
+      double? serverBalance;
+      if (OtpService.isConfigured) {
+        final result = await OtpService.instance.requestPlayStoreUpload(
+          appName: build.appName,
+          appId: build.appId,
+          packageName: widget.packageName,
+          buildId: build.buildId,
+          downloadUrl: downloadUrl,
+          contactEmail: email,
+          releaseNotes: _notes.text.trim(),
+          hasDeveloperAccount: _hasDeveloperAccount,
+          version: build.version ?? '1.0.0',
+        );
+        requestId = result['requestId'] as String?;
+        serverBalance = (result['balance'] as num?)?.toDouble();
+      }
+
       await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-        'playstoreRequests.${widget.build.appId}': {
-          'appId': widget.build.appId,
-          'appName': widget.build.appName,
+        'playstoreRequests.${build.appId}': {
+          'appId': build.appId,
+          'appName': build.appName,
           'packageName': widget.packageName,
-          'buildId': widget.build.buildId,
-          'downloadUrl': widget.build.downloadUrl,
+          'buildId': build.buildId,
+          'downloadUrl': downloadUrl,
           'contactEmail': email,
           'releaseNotes': _notes.text.trim(),
           'hasDeveloperAccount': _hasDeveloperAccount,
           'status': 'pending',
+          'balance': serverBalance ?? balance,
+          'emailRequestId': ?requestId,
           'requestedAt': FieldValue.serverTimestamp(),
         },
       }, SetOptions(merge: true));
@@ -1686,10 +1696,16 @@ class _PlayStoreRequestSheetState extends State<_PlayStoreRequestSheet> {
       messenger.showSnackBar(
         SnackBar(
           content:
-              Text('Play Store upload requested for ${widget.build.appName}'),
+              Text('Play Store upload requested for ${build.appName} — we\'ll email you updates.'),
           backgroundColor: const Color(0xFF00875A),
         ),
       );
+    } on OtpException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() {

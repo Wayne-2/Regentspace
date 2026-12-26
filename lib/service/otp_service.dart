@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 
 /// Client for the Cloudflare OTP Worker (see `cloudflare/otp-worker/`).
@@ -72,8 +73,18 @@ class OtpService {
         return 'That email address looks invalid. Please check and try again.';
       case 'invalid_request':
         return 'Please check the details and try again.';
+      case 'unauthenticated':
+        return 'Please sign in again.';
+      case 'insufficient_balance':
+        final msg = data['message'] as String?;
+        return msg ?? 'Your wallet balance must be over ₦1,000 to request a Play Store upload.';
+      case 'missing_fields':
+        return (data['message'] as String?) ?? 'Please complete all required fields.';
+      case 'email_failed':
+        return 'Your request was saved but the confirmation email failed. Please try again.';
       default:
-        return 'Something went wrong (server $status). Please try again.';
+        final msg = data['message'] as String?;
+        return (msg != null && msg.isNotEmpty) ? msg : 'Something went wrong (server $status). Please try again.';
     }
   }
 
@@ -99,6 +110,66 @@ class OtpService {
       if (uid != null && uid.isNotEmpty) 'uid': uid,
     });
     return data['resetToken'] as String?;
+  }
+
+  /// Submit a Play Store upload request. The Worker verifies the Firebase
+  /// ID token, enforces wallet balance > ₦1,000 server-side (ledger-derived),
+  /// records the request in Firestore, and forwards app + account details
+  /// via Resend to regentspaceapi@gmail.com.
+  Future<Map<String, dynamic>> requestPlayStoreUpload({
+    required String appName,
+    required String appId,
+    required String packageName,
+    required String buildId,
+    required String downloadUrl,
+    required String contactEmail,
+    required String releaseNotes,
+    required bool hasDeveloperAccount,
+    String version = '1.0.0',
+  }) async {
+    if (!isConfigured) {
+      throw const OtpException('Upload requests are unavailable right now. Please try again later.');
+    }
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw const OtpException('Please sign in again.');
+    final idToken = await user.getIdToken();
+    if (idToken == null || idToken.isEmpty) {
+      throw const OtpException('Please sign in again.');
+    }
+    final http.Response res;
+    try {
+      res = await http
+          .post(
+            _uri('/playstore/request'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $idToken',
+            },
+            body: jsonEncode({
+              'appName': appName,
+              'appId': appId,
+              'packageName': packageName,
+              'buildId': buildId,
+              'downloadUrl': downloadUrl,
+              'contactEmail': contactEmail.trim(),
+              'releaseNotes': releaseNotes,
+              'hasDeveloperAccount': hasDeveloperAccount,
+              'version': version,
+            }),
+          )
+          .timeout(_timeout);
+    } catch (_) {
+      throw const OtpException('Could not reach the server. Check your connection and try again.');
+    }
+    Map<String, dynamic> data = {};
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) data = decoded.cast<String, dynamic>();
+    } catch (_) {}
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw OtpException(_friendlyError(data, res.statusCode));
+    }
+    return data;
   }
 
   /// Set a new password using a reset token from [verifyOtp] (purpose reset).

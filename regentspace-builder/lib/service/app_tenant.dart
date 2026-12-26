@@ -5,11 +5,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 ///
 /// Firestore structure (all under apps/regentspace-builder/):
 ///   apps/regentspace-builder/config/monnify  — shared Monnify credentials
-///   apps/regentspace-builder/config/vtpass   — shared VTPass credentials
+///   apps/regentspace-builder/config/datastation — shared DataStation credentials
 ///   apps/regentspace-builder/{appId}/                 — per-app document
 ///   apps/regentspace-builder/{appId}/users/{uid}      — per-app user profiles
 ///   apps/regentspace-builder/{appId}/monnify_reserved_accounts/ — per-app Monnify accounts
-///   apps/regentspace-builder/{appId}/vtpass_transactions/       — per-app VTPass transactions
+///   apps/regentspace-builder/{appId}/datastation_transactions/  — per-app DataStation transactions
 class AppTenant {
   static const String platformAppId = 'regentspace-builder';
 
@@ -60,10 +60,6 @@ class AppTenant {
   /// Monnify transactions: apps/regentspace-builder/{appId}/monnify_transactions
   CollectionReference<Map<String, dynamic>> get monnifyTransactions =>
       appDoc.collection('monnify_transactions');
-
-  /// VTPass transactions: apps/regentspace-builder/{appId}/vtpass_transactions
-  CollectionReference<Map<String, dynamic>> get vtpassTransactions =>
-      appDoc.collection('vtpass_transactions');
 
   /// DataStation transactions: apps/regentspace-builder/{appId}/datastation_transactions
   CollectionReference<Map<String, dynamic>> get datastationTransactions =>
