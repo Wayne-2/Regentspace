@@ -253,14 +253,31 @@ class MonnifyService {
     // "must not be blank"). Callers such as the manual create button in
     // finance.dart pass none of them, so fall back to the signed-in user —
     // the behaviour the parameter docs always promised.
+    //
+    // Name enquiry: the name a payer sees in their bank app when entering
+    // this account number is the `accountName` sent at creation. Prefer
+    // the user's stored profile name (username/displayName in Firestore)
+    // over the auth displayName, and only fall back to the email prefix
+    // when no real name exists — otherwise payers see "MONNIFY/…" or a
+    // meaningless prefix instead of the person's name.
     final currentUser = FirebaseAuth.instance.currentUser;
     final resolvedEmail = (customerEmail ?? '').trim().isNotEmpty
         ? customerEmail!.trim()
         : (currentUser?.email ?? '').trim();
     final emailPrefix = resolvedEmail.contains('@') ? resolvedEmail.split('@').first : '';
+    String profileName = '';
+    if ((customerName ?? '').trim().isEmpty && currentUser != null) {
+      try {
+        final snap = await FirebaseFirestore.instance.collection('users').doc(currentUser.uid).get();
+        final data = snap.data() ?? {};
+        profileName = ((data['username'] ?? data['displayName'] ?? '') as String).trim();
+      } catch (_) {}
+    }
     final resolvedName = (customerName ?? '').trim().isNotEmpty
         ? customerName!.trim()
-        : ((currentUser?.displayName ?? '').trim().isNotEmpty ? currentUser!.displayName!.trim() : emailPrefix);
+        : (profileName.isNotEmpty
+            ? profileName
+            : ((currentUser?.displayName ?? '').trim().isNotEmpty ? currentUser!.displayName!.trim() : emailPrefix));
     final resolvedAccountName = (accountName ?? '').trim().isNotEmpty ? accountName!.trim() : resolvedName;
     if (resolvedEmail.isEmpty || resolvedName.isEmpty || resolvedAccountName.isEmpty) {
       throw MonnifyException.local(
@@ -523,6 +540,126 @@ class MonnifyService {
     };
     await _persistReservedAccount(result);
     return result;
+  }
+
+  /// True when [name] looks like a truncated/default enquiry name
+  /// (short initials-like values such as "INN") rather than a real name.
+  static bool isTruncatedAccountName(String? name) {
+    final n = (name ?? '').trim();
+    if (n.isEmpty) return true;
+    if (n.length <= 4 && !n.contains(' ')) return true;
+    return false;
+  }
+
+  /// Fix the name-enquiry display name for an existing reserved account
+  /// via Monnify's KYC-info update endpoint, then re-persist locally.
+  /// Displayed to payers as `MFY/<accountName>` in their bank apps.
+  Future<Map<String, dynamic>> updateAccountName(
+    String reference,
+    String newAccountName,
+  ) async {
+    final ref = reference.trim();
+    final name = newAccountName.trim();
+    if (ref.isEmpty || name.isEmpty) {
+      throw MonnifyException.local(
+        operation: 'updateAccountName',
+        message: 'Account reference and name are required.',
+        requestContext: {'accountReference': ref, 'accountName': name},
+      );
+    }
+    Map<String, dynamic> monnifyRes;
+    if (MonnifyConfig.useDirect) {
+      final token = await _getAccessToken();
+      final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/bank-transfer/reserved-accounts/${Uri.encodeComponent(ref)}/kyc-info');
+      final res = await http.put(
+        uri,
+        headers: _bearerHeaders(token),
+        body: jsonEncode({'accountName': name}),
+      );
+      _log('[Monnify] rename $ref → ${res.statusCode} ${res.body}');
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw MonnifyException.fromHttp(
+          operation: 'updateAccountName',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'PUT /api/v1/bank-transfer/reserved-accounts/{accountReference}/kyc-info',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: {'accountReference': ref, 'accountName': name},
+        );
+      }
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
+    } else {
+      final railwayBase = String.fromEnvironment('RAILWAY_FUNCTION_URL', defaultValue: 'https://regentspace-functions-production.up.railway.app');
+      final uri = Uri.parse('$railwayBase/monnifyUpdateReservedAccountName');
+      final res = await http.post(
+        uri,
+        headers: await _proxyHeaders(),
+        body: jsonEncode({'reference': ref, 'accountName': name}),
+      );
+      _log('[Monnify] rename $ref → ${res.statusCode} ${res.body}');
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw MonnifyException.fromHttp(
+          operation: 'updateAccountName',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'PUT /api/v1/bank-transfer/reserved-accounts/{accountReference}/kyc-info (via Railway proxy monnifyUpdateReservedAccountName)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: {'accountReference': ref, 'accountName': name},
+        );
+      }
+      final decoded = jsonDecode(res.body);
+      final decodedMap = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      final body = decodedMap['responseBody'];
+      monnifyRes = body is Map ? Map<String, dynamic>.from(body) : decodedMap;
+    }
+
+    // Re-fetch authoritative details (KYC response may echo only partial
+    // fields), then persist so every local copy shows the fixed name.
+    Map<String, dynamic> full;
+    try {
+      full = await recoverReservedAccountByReference(ref);
+    } catch (_) {
+      full = {
+        ...monnifyRes,
+        'accountReference': monnifyRes['accountReference'] ?? ref,
+        'accountName': monnifyRes['accountName'] ?? name,
+        'accounts': monnifyRes['accounts'] ?? const [],
+      };
+      await _persistReservedAccount(full);
+    }
+    return full;
+  }
+
+  /// Self-heal a truncated enquiry name: if the persisted accountName
+  /// looks truncated, rename it to the user's profile name. Returns the
+  /// (possibly updated) account, or null when nothing to do / fails.
+  Future<Map<String, dynamic>?> ensureDisplayName() async {
+    final existing = await _findExistingAccount();
+    if (existing == null) return null;
+    final current = (existing['accountName'] ?? '').toString().trim();
+    if (!isTruncatedAccountName(current)) return existing;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return existing;
+    String profileName = '';
+    try {
+      final snap = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final data = snap.data() ?? {};
+      profileName = ((data['username'] ?? data['displayName'] ?? '') as String).trim();
+    } catch (_) {}
+    final user = FirebaseAuth.instance.currentUser;
+    final desired = profileName.isNotEmpty
+        ? profileName
+        : ((user?.displayName ?? '').trim().isNotEmpty ? user!.displayName!.trim() : '');
+    if (desired.isEmpty || desired == current) return existing;
+    final ref = (existing['accountReference'] ?? '').toString().trim();
+    if (ref.isEmpty) return existing;
+    try {
+      return await updateAccountName(ref, desired);
+    } catch (e) {
+      debugPrint('[Monnify] ensureDisplayName failed:\n${monnifySupportReportFor(e)}');
+      return existing;
+    }
   }
 
   // ─── Persistence ────────────────────────────────────────────────────────
@@ -816,9 +953,84 @@ class MonnifyService {
   }
 
   // Webhook helper — call from Railway Functions after signature verification.
-  // App must provide its own persistence. Firestore dependency removed.
+  // Production webhooks land on the Railway proxy (which persists +
+  // credits wallets server-side); this client-side fallback mirrors that
+  // behavior for direct-mode/testing: idempotent transaction record,
+  // mirror increment, and spendable-wallet credit when the owner is known.
   static Future<void> handleWebhookEvent(Map<String, dynamic> event) async {
-    throw UnimplementedError('handleWebhookEvent: app must provide its own webhook persistence. '
-    'See: migrate Firebase Firestore usage to app-layer persistence.');
+    try {
+      final data = (event['eventData'] as Map?)?.cast<String, dynamic>() ?? event;
+      final ref = (data['accountReference'] ??
+              (data['destinationAccountInformation'] as Map?)?['accountReference'] ??
+              '')
+          .toString();
+      final txRef = (data['transactionReference'] ??
+              data['paymentReference'] ??
+              DateTime.now().millisecondsSinceEpoch.toString())
+          .toString();
+      final amt = (data['amountPaid'] as num?)?.toDouble() ?? 0;
+      final db = FirebaseFirestore.instance;
+      final txDoc = db.collection('monnify_transactions').doc(txRef);
+      final already = (await txDoc.get()).exists;
+      await txDoc.set({
+        'accountReference': ref,
+        'transactionReference': txRef,
+        'amountPaid': amt,
+        'totalPayable': data['totalPayable'],
+        'paidOn': data['paidOn'] ?? FieldValue.serverTimestamp(),
+        'paymentStatus': data['paymentStatus'] ?? 'PAID',
+        'raw': event,
+        'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      if (ref.isNotEmpty && !already && amt > 0) {
+        await db.collection('monnify_reserved_accounts').doc(ref).set({
+          'totalReceived': FieldValue.increment(amt),
+          'lastPaymentAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        final mirror = await db.collection('monnify_reserved_accounts').doc(ref).get();
+        final ownerUid = (mirror.data()?['uid'] as String?)?.trim() ?? '';
+        if (ownerUid.isNotEmpty) {
+          await _creditWalletLedger(ownerUid, amt, txRef);
+        }
+      } else if (already) {
+        debugPrint('[Monnify webhook] duplicate $txRef ignored');
+      }
+    } catch (e) {
+      debugPrint('[Monnify webhook] save failed: $e');
+    }
+  }
+
+  /// Append an idempotent wallet-funding credit to users/{uid}.ledger.
+  static Future<void> _creditWalletLedger(String uid, double amountNaira, String txRef) async {
+    if (uid.isEmpty || amountNaira <= 0) return;
+    final db = FirebaseFirestore.instance;
+    final doc = db.collection('users').doc(uid);
+    final snap = await doc.get();
+    final ledger = (snap.data()?['ledger'] as List?) ?? [];
+    double balance = 0;
+    var already = false;
+    for (final e in ledger) {
+      if (e is! Map) continue;
+      final type = (e['transactionType'] ?? '').toString().toLowerCase();
+      final amt = (e['amount'] as num?)?.toDouble() ?? 0;
+      if (type == 'credit' || type == 'refund') balance += amt;
+      if (type == 'debit') balance -= amt;
+      if (type == 'credit' && e['relatedReference']?.toString() == txRef) already = true;
+    }
+    if (already) return;
+    await doc.set({
+      'ledger': FieldValue.arrayUnion([
+        {
+          'transactionType': 'credit',
+          'amount': amountNaira,
+          'previousBalance': balance,
+          'newBalance': balance + amountNaira,
+          'relatedReference': txRef,
+          'transactionTypeDisplay': 'Wallet Funding',
+          'recordedAt': FieldValue.serverTimestamp(),
+        },
+      ]),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
   }
 }

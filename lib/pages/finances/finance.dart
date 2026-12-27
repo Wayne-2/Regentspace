@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +28,12 @@ class Finances extends StatefulWidget {
 }
 
 class _FinancesState extends State<Finances> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(MonnifyService.instance.ensureDisplayName().catchError((_) => null));
+  }
+
   String _fmtBalance(num? v) {
     if (v == null) return '₦0.00';
     return NumberFormat.currency(locale: 'en_NG', symbol: '₦', decimalDigits: 2).format(v);

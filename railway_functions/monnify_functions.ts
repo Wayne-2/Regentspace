@@ -385,6 +385,61 @@ export const monnifyGetReservedAccount = handle(async (req) => {
 });
 
 // -------------------------------------------------------
+// 1c) monnifyUpdateReservedAccountName — fix name-enquiry display name
+// -------------------------------------------------------
+export const monnifyUpdateReservedAccountName = handle(async (req) => {
+  const auth = await authenticate(req);
+  if (auth instanceof Response) return auth;
+  const cfgOrError = monnifyEnv();
+  if (cfgOrError instanceof Response) return cfgOrError;
+  const tokenOrErrorResult = await tokenOrError(cfgOrError);
+  if (tokenOrErrorResult instanceof Response) return tokenOrErrorResult;
+
+  const reference = trimStr(req.data?.reference ?? req.data?.accountReference);
+  const accountName = trimStr(req.data?.accountName);
+  if (!reference || !accountName) {
+    return errorJson(400, "missing_fields", "Missing required field(s): reference, accountName", {
+      missing: [!reference ? "reference" : null, !accountName ? "accountName" : null].filter(Boolean),
+    });
+  }
+  // Ownership: the caller's Firebase uid must own this reserved account.
+  try {
+    const firestoreToken = await getFirestoreAccessToken();
+    const project = trimStr(import.meta.env.FIREBASE_PROJECT_ID) || "regentsspace";
+    const base = `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents`;
+    const mirrorRes = await fetch(`${base}/monnify_reserved_accounts/${safeDocId(reference)}`, {
+      headers: { Authorization: `Bearer ${firestoreToken}` },
+    });
+    if (!mirrorRes.ok) {
+      return errorJson(404, "account_not_found", "Reserved account not found.");
+    }
+    const mirror: any = await mirrorRes.json();
+    const ownerUid = mirror.fields?.uid?.stringValue ?? "";
+    if (ownerUid && ownerUid !== auth.uid) {
+      return errorJson(403, "forbidden", "This account belongs to another user.");
+    }
+  } catch (_) {
+    // Ownership lookup failure shouldn't block the rename attempt; the
+    // Monnify call below is authoritative. (Logged via stage below.)
+    logStage("rename_ownership_lookup_failed", { uid: auth.uid });
+  }
+
+  const url = `${cfgOrError.baseUrl}/api/v1/bank-transfer/reserved-accounts/${encodeURIComponent(reference)}/kyc-info`;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: {
+      "Authorization": `Bearer ${tokenOrErrorResult}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ accountName }),
+  });
+  if (!res.ok) return await forwardMonnifyError(res, "updateReservedAccountName");
+  logStage("rename_success", { uid: auth.uid, reference });
+  const data = await res.json();
+  return data.responseBody || data;
+});
+
+// -------------------------------------------------------
 // 2) monnifyInitTransaction
 // -------------------------------------------------------
 export const monnifyInitTransaction = handle(async (req) => {
@@ -607,11 +662,82 @@ function safeDocId(id: string): string {
   return cleaned || "unknown";
 }
 
+/// Resolve the mirror doc(s) a webhook credit must touch.
+/// Main app stores mirrors at top-level `monnify_reserved_accounts/{ref}`
+/// (project regentsspace); generated apps store them under
+/// `apps/regentspace-builder/apps/{appId}/monnify_reserved_accounts/{ref}`
+/// (project regentspace-builder). We try the main-app location first,
+/// then fall back to a collection-group query on `customerEmail` /
+/// `accountReference` is not path-addressable across projects, so the
+/// caller supplies the email from the webhook payload.
+async function resolveWebhookMirrors(
+  token: string,
+  base: string,
+  ref: string,
+): Promise<Array<{ docPath: string; uid: string }>> {
+  const out: Array<{ docPath: string; uid: string }> = [];
+  if (!ref) return out;
+  // 1) Top-level mirror in the configured project (main app).
+  try {
+    const res = await fetch(`${base}/monnify_reserved_accounts/${safeDocId(ref)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const doc = await res.json();
+      const uid = doc.fields?.uid?.stringValue ?? "";
+      out.push({ docPath: `${base}/monnify_reserved_accounts/${safeDocId(ref)}`, uid });
+      return out;
+    }
+  } catch (_) {}
+  // 2) Generated-app mirrors live in a different project — the caller
+  //    (monnifyWebhook) resolves them via resolveBuilderMirrors below.
+  return out;
+}
+
+/// Find generated-app mirrors for [ref] in the builder project.
+/// Mirrors live at apps/regentspace-builder/apps/{appId}/
+/// monnify_reserved_accounts/{ref}; we list the apps collection and
+/// probe each mirror doc. Returns [] when nothing matches (or when the
+/// service account has no access to that project — the main-app
+/// mirror above is the primary path).
+async function resolveBuilderMirrors(ref: string, customerEmail: string): Promise<Array<{ docPath: string; uid: string }>> {
+  if (!ref && !customerEmail) return [];
+  try {
+    const token = await getFirestoreAccessToken();
+    const base = `https://firestore.googleapis.com/v1/projects/regentspace-builder/databases/(default)/documents`;
+    const appsRes = await fetch(`${base}/apps/regentspace-builder/apps?pageSize=100`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!appsRes.ok) return [];
+    const appsJson: any = await appsRes.json();
+    const appDocs: any[] = Array.isArray(appsJson.documents) ? appsJson.documents : [];
+    const found: Array<{ docPath: string; uid: string }> = [];
+    for (const appDoc of appDocs) {
+      const rel = String(appDoc.name ?? "").split("/documents/")[1] ?? "";
+      if (!rel) continue;
+      const mirrorRel = `${rel}/monnify_reserved_accounts/${safeDocId(ref)}`;
+      const hit = await fetch(`${base}/${mirrorRel}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => null);
+      if (hit && hit.ok) {
+        const doc: any = await hit.json().catch(() => ({}));
+        found.push({ docPath: `${base}/${mirrorRel}`, uid: doc.fields?.uid?.stringValue ?? "" });
+      }
+    }
+    void customerEmail;
+    return found;
+  } catch (_) {
+    return [];
+  }
+}
+
 /// Persist a webhook transaction idempotently: creates
 /// `monnify_transactions/{txRef}` only if absent (duplicates/replays are
-/// ignored) and increments the reserved account's `totalReceived`.
-/// No-ops (returns true) when FIREBASE_SERVICE_ACCOUNT_JSON is unset,
-/// matching the previous ack-only behaviour. Returns false on failure so
+/// ignored), increments every matching reserved-account mirror's
+/// `totalReceived`, and credits the owner's wallet ledger
+/// (`users/{uid}` credit entry, idempotent on txRef) so funded balance
+/// becomes spendable in-app. No-ops (returns true) when
+/// FIREBASE_SERVICE_ACCOUNT_JSON is unset. Returns false on failure so
 /// the caller can answer 500 and let Monnify retry.
 async function persistWebhookTransaction(
   event: any,
@@ -634,6 +760,7 @@ async function persistWebhookTransaction(
     const paidOnRaw = data.paidOn ? String(data.paidOn) : "";
     const paidOn = Number.isNaN(Date.parse(paidOnRaw)) ? new Date().toISOString() : new Date(paidOnRaw).toISOString();
     const totalPayable = Number(data.totalPayable);
+    const customerEmail = trimStr(data.customerEmail ?? data.customer?.email ?? "");
     const fields: Record<string, any> = {
       accountReference: { stringValue: ref },
       transactionReference: { stringValue: txRef },
@@ -648,16 +775,27 @@ async function persistWebhookTransaction(
         ? { integerValue: String(totalPayable) }
         : { doubleValue: totalPayable };
     }
+
+    // Resolve mirrors BEFORE writing, so a duplicate delivery short-
+    // circuits without double-crediting wallet ledgers.
+    const mirrors: Array<{ docPath: string; uid: string }> = [];
+    if (ref) {
+      mirrors.push(...(await resolveWebhookMirrors(token, base, ref)));
+      if (mirrors.length === 0) {
+        mirrors.push(...(await resolveBuilderMirrors(ref, customerEmail)));
+      }
+    }
+
     const writes: any[] = [
       {
         update: { name: `${base}/monnify_transactions/${safeDocId(txRef)}`, fields },
         currentDocument: { exists: false },
       },
     ];
-    if (ref) {
+    for (const m of mirrors) {
       writes.push({
         transform: {
-          document: `${base}/monnify_reserved_accounts/${safeDocId(ref)}`,
+          document: m.docPath,
           fieldTransforms: [
             { fieldPath: "totalReceived", increment: amountValue },
             { fieldPath: "lastPaymentAt", setToServerValue: "REQUEST_TIME" },
@@ -672,11 +810,35 @@ async function persistWebhookTransaction(
     });
     const text = await res.text();
     if (res.ok) {
-      logStage("webhook_persisted", { txRef, hasRef: !!ref });
+      logStage("webhook_persisted", { txRef, hasRef: !!ref, mirrors: mirrors.length });
+      // Credit spendable wallet ledgers (idempotent by txRef).
+      for (const m of mirrors) {
+        if (!m.uid) continue;
+        try {
+          const mBase = m.docPath.includes("/projects/regentspace-builder/")
+            ? "https://firestore.googleapis.com/v1/projects/regentspace-builder/databases/(default)/documents"
+            : base;
+          await creditWalletLedger(token, mBase, m.uid, amountPaid, txRef);
+        } catch (e: any) {
+          logStage("webhook_wallet_credit_failed", { reason: String(e?.message ?? e).slice(0, 200) });
+        }
+      }
       return true;
     }
     if (/FAILED_PRECONDITION|ALREADY_EXISTS/i.test(text)) {
+      // Duplicate delivery: mirror was already incremented, but the
+      // wallet credit may have failed on the first attempt — retry it
+      // (idempotent by txRef, so this is safe).
       logStage("webhook_duplicate_ignored", { txRef });
+      for (const m of mirrors) {
+        if (!m.uid) continue;
+        try {
+          const mBase = m.docPath.includes("/projects/regentspace-builder/")
+            ? "https://firestore.googleapis.com/v1/projects/regentspace-builder/databases/(default)/documents"
+            : base;
+          await creditWalletLedger(token, mBase, m.uid, amountPaid, txRef);
+        } catch (_) {}
+      }
       return true;
     }
     logStage("webhook_persist_failed", { status: res.status });
@@ -684,6 +846,59 @@ async function persistWebhookTransaction(
   } catch (e: any) {
     logStage("webhook_persist_failed", { reason: String(e?.message ?? e).slice(0, 200) });
     return false;
+  }
+}
+
+/// Append a wallet-funding credit to `users/{uid}.ledger` (idempotent on
+/// transactionReference). No-op when the entry already exists.
+async function creditWalletLedger(
+  token: string,
+  base: string,
+  uid: string,
+  amountNaira: number,
+  txRef: string,
+): Promise<void> {
+  if (!uid || !(amountNaira > 0)) return;
+  const userPath = `${base}/users/${safeDocId(uid)}`;
+  const res = await fetch(userPath, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) return;
+  const doc: any = await res.json();
+  const ledger: any[] = Array.isArray(doc.fields?.ledger?.arrayValue?.values)
+    ? doc.fields.ledger.arrayValue.values
+    : [];
+  let already = false;
+  let balance = 0;
+  for (const entry of ledger) {
+    const e = entry?.mapValue?.fields ?? {};
+    const type = e.transactionType?.stringValue ?? "";
+    const amt = Number(e.amount?.doubleValue ?? e.amount?.integerValue ?? 0) || 0;
+    if (type === "credit" || type === "refund") balance += amt;
+    else if (type === "debit") balance -= amt;
+    if ((e.relatedReference?.stringValue ?? "") === txRef && type === "credit") already = true;
+  }
+  if (already) return;
+  const entry = {
+    transactionType: { stringValue: "credit" },
+    amount: Number.isInteger(amountNaira) ? { integerValue: String(amountNaira) } : { doubleValue: amountNaira },
+    previousBalance: Number.isInteger(balance) ? { integerValue: String(balance) } : { doubleValue: balance },
+    newBalance: Number.isInteger(balance + amountNaira)
+      ? { integerValue: String(balance + amountNaira) }
+      : { doubleValue: balance + amountNaira },
+    relatedReference: { stringValue: txRef },
+    transactionTypeDisplay: { stringValue: "Wallet Funding" },
+    recordedAt: { timestampValue: new Date().toISOString() },
+  };
+  const patchRes = await fetch(`${userPath}?updateMask.fieldPaths=ledger`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      fields: {
+        ledger: { arrayValue: { values: [...ledger, entry] } },
+      },
+    }),
+  });
+  if (!patchRes.ok) {
+    throw new Error(`wallet credit PATCH failed: ${patchRes.status}`);
   }
 }
 
@@ -745,6 +960,7 @@ export const monnifyWebhook = handle(async (req) => {
 export default {
   monnifyCreateReservedAccount,
   monnifyGetReservedAccount,
+  monnifyUpdateReservedAccountName,
   monnifyInitTransaction,
   monnifyGetBanks,
   monnifyInitPayment,

@@ -33,6 +33,14 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> {
+  @override
+  void initState() {
+    super.initState();
+    // Self-heal a truncated Monnify enquiry name (e.g. "INN" → profile
+    // name) without blocking the UI.
+    unawaited(MonnifyService.instance.ensureDisplayName().catchError((_) => null));
+  }
+
   final List<String> images = const ['assets/ads1.png', 'assets/ads2.png'];
 
   // Static mock data — no API
@@ -790,6 +798,41 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('All details copied'), backgroundColor: Color(0xFF740690)));
   }
 
+  /// One-tap bank handoff: copy the account number, try to open the bank
+  /// app via its URI scheme, and fall back to a clear instruction when
+  /// the scheme/app isn't available (no fake “opened” claims).
+  Future<void> _payWithBank(
+    BuildContext context, {
+    required String label,
+    required String scheme,
+    required String acctNo,
+    required String bankName,
+  }) async {
+    await Clipboard.setData(ClipboardData(text: acctNo));
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    bool opened = false;
+    if (scheme.isNotEmpty) {
+      try {
+        opened = await launchUrl(Uri.parse(scheme), mode: LaunchMode.externalApplication);
+      } catch (_) {
+        opened = false;
+      }
+    }
+    if (!context.mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 4),
+        backgroundColor: const Color(0xFF740690),
+        content: Text(
+          opened
+              ? 'Account number copied — complete your transfer in $label.'
+              : 'Account number copied. Open $label and paste it into the beneficiary field ($bankName).',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final uid = widget.uid;
@@ -919,18 +962,14 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // Bank account card
+                                  // ── Primary bank card ──
                                   Container(
                                     width: double.infinity,
                                     padding: const EdgeInsets.all(18),
                                     decoration: BoxDecoration(
-                                      gradient: const LinearGradient(
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                        colors: [Color(0xFFFAF5FF), Color(0xFFF3E8FF)],
-                                      ),
+                                      gradient: AppGradients.primary,
                                       borderRadius: BorderRadius.circular(22),
-                                      border: Border.all(color: const Color(0xFFEAC5F7).withValues(alpha: 0.5)),
+                                      boxShadow: AppShadows.glowPrimary,
                                     ),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -941,21 +980,37 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                               width: 42,
                                               height: 42,
                                               decoration: BoxDecoration(
-                                                color: Colors.white,
+                                                color: Colors.white.withValues(alpha: 0.18),
                                                 borderRadius: BorderRadius.circular(14),
-                                                boxShadow: [BoxShadow(color: const Color(0xFF740690).withValues(alpha: 0.1), blurRadius: 8, offset: const Offset(0, 2))],
                                               ),
-                                              child: const Icon(Icons.account_balance_rounded, size: 20, color: Color(0xFF740690)),
+                                              child: const Icon(Icons.account_balance_rounded, size: 20, color: Colors.white),
                                             ),
                                             const SizedBox(width: 14),
                                             Expanded(
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
-                                                  Text(bankName, style: const TextStyle(fontFamily: 'DMSans', fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF2E0342))),
+                                                  Text(
+                                                    bankName,
+                                                    style: const TextStyle(fontFamily: 'DMSans', fontSize: 14, fontWeight: FontWeight.w700, color: Colors.white),
+                                                  ),
                                                   const SizedBox(height: 1),
-                                                  Text(acctName, style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withValues(alpha: 0.45))),
+                                                  Text(
+                                                    acctName,
+                                                    style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.white.withValues(alpha: 0.8)),
+                                                  ),
                                                 ],
+                                              ),
+                                            ),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: Colors.white.withValues(alpha: 0.18),
+                                                borderRadius: BorderRadius.circular(99),
+                                              ),
+                                              child: const Text(
+                                                'VIRTUAL',
+                                                style: TextStyle(fontFamily: 'DMSans', fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 0.6, color: Colors.white),
                                               ),
                                             ),
                                           ],
@@ -970,12 +1025,17 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                             decoration: BoxDecoration(
                                               color: Colors.white,
                                               borderRadius: BorderRadius.circular(14),
-                                              border: Border.all(color: const Color(0xFFEAC5F7).withValues(alpha: 0.6)),
                                             ),
                                             child: Row(
                                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                               children: [
-                                                Text(acctNo, style: const TextStyle(fontFamily: 'DMSans', fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF1A1A1E), letterSpacing: 1.5)),
+                                                Flexible(
+                                                  child: Text(
+                                                    acctNo,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(fontFamily: 'DMSans', fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF1A1A1E), letterSpacing: 1.5),
+                                                  ),
+                                                ),
                                                 Container(
                                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                                   decoration: BoxDecoration(
@@ -997,6 +1057,60 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                         ),
                                       ],
                                     ),
+                                  ),
+
+                                  const SizedBox(height: 18),
+                                  Text('Pay with your bank app', style: AppTextStyles.title()),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Tap a bank — we copy your account number first.',
+                                    style: AppTextStyles.caption(),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: _BankPayButton(
+                                          label: 'OPay',
+                                          asset: 'assets/opay.png',
+                                          onTap: () => _payWithBank(
+                                            context,
+                                            label: 'OPay',
+                                            scheme: 'opay://',
+                                            acctNo: acctNo,
+                                            bankName: bankName,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: _BankPayButton(
+                                          label: 'Moniepoint',
+                                          asset: 'assets/moniepoint.png',
+                                          onTap: () => _payWithBank(
+                                            context,
+                                            label: 'Moniepoint',
+                                            scheme: 'moniepoint://',
+                                            acctNo: acctNo,
+                                            bankName: bankName,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: _BankPayButton(
+                                          label: 'PalmPay',
+                                          asset: 'assets/palmpay.png',
+                                          onTap: () => _payWithBank(
+                                            context,
+                                            label: 'PalmPay',
+                                            scheme: 'palmpay://',
+                                            acctNo: acctNo,
+                                            bankName: bankName,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
 
                                   const SizedBox(height: 16),
@@ -1022,7 +1136,7 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                         const SizedBox(height: 12),
                                         _TipRow(text: 'Transfer from any bank app to your $bankName account'),
                                         const SizedBox(height: 8),
-                                        const _TipRow(text: 'Funds reflect instantly — pull down to refresh'),
+                                        const _TipRow(text: 'Funds reflect instantly once Monnify confirms — pull down to refresh'),
                                         const SizedBox(height: 8),
                                         const _TipRow(text: 'Your dedicated account — save it for future top-ups'),
                                       ],
@@ -1090,6 +1204,65 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// Quick-pay bank tile (OPay / Moniepoint / PalmPay) for the Add Money sheet.
+class _BankPayButton extends StatelessWidget {
+  final String label;
+  final String asset;
+  final VoidCallback onTap;
+  const _BankPayButton({required this.label, required this.asset, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.primaryLight),
+            boxShadow: AppShadows.card,
+          ),
+          child: Column(
+            children: [
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: ClipOval(
+                  child: Image.asset(
+                    asset,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => const Icon(Icons.account_balance_rounded, color: AppColors.primary),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                style: const TextStyle(fontFamily: 'DMSans', fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Pay', style: TextStyle(fontFamily: 'DMSans', fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.primary)),
+                  SizedBox(width: 3),
+                  Icon(Icons.arrow_forward_rounded, size: 11, color: AppColors.primary),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
