@@ -77,6 +77,217 @@ class MonnifyService {
         defaultValue: 'https://regentspace-functions-production.up.railway.app',
       );
 
+  // ---------------------------------------------------------------------------
+  // Init Transaction — POST /api/v1/merchant/transactions/init-transaction
+  // ---------------------------------------------------------------------------
+  Future<Map<String, dynamic>> initTransaction({
+    required double amount,
+    required String customerEmail,
+    required String customerName,
+    String currencyCode = 'NGN',
+    List<String> paymentMethods = const ['BANK_TRANSFER', 'CARD', 'USSD'],
+    String? redirectUrl,
+    String? contractCode,
+  }) async {
+    final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
+    if (MonnifyConfig.useDirect && cc.isEmpty) {
+      throw MonnifyException.local(
+        operation: 'initTransaction',
+        message: 'Monnify contractCode missing — same resolution as createReservedAccount',
+        requestContext: {'contractCode': cc},
+      );
+    }
+    final payload = <String, dynamic>{
+      'amount': amount,
+      'currencyCode': currencyCode,
+      'contractCode': cc,
+      'customerEmail': customerEmail,
+      'customerName': customerName,
+      'paymentMethods': paymentMethods,
+      if (redirectUrl != null && redirectUrl.isNotEmpty) 'redirectUrl': redirectUrl,
+    };
+    Map<String, dynamic> monnifyRes;
+    if (MonnifyConfig.useDirect) {
+      final token = await _getAccessToken();
+      final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/merchant/transactions/init-transaction');
+      final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
+      _log('[Monnify] initTransaction → ${res.statusCode} ${res.body}');
+      if (res.statusCode != 200) {
+        throw MonnifyException.fromHttp(
+          operation: 'initTransaction',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v1/merchant/transactions/init-transaction',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+        );
+      }
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      monnifyRes = (body['responseBody'] as Map?)?.cast<String, dynamic>() ?? body;
+    } else {
+      final uri = Uri.parse('$_railwayBase/monnifyInitTransaction');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
+      _log('[Monnify] initTransaction → ${res.statusCode} ${res.body}');
+      if (res.statusCode != 200) {
+        throw MonnifyException.fromHttp(
+          operation: 'initTransaction',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v1/merchant/transactions/init-transaction (via Railway proxy monnifyInitTransaction)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+        );
+      }
+      final decoded = jsonDecode(res.body);
+      final decodedMap = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      final body = decodedMap['responseBody'];
+      monnifyRes = body is Map ? Map<String, dynamic>.from(body) : decodedMap;
+    }
+    return {
+      'checkoutUrl': monnifyRes['checkoutUrl'] ?? '',
+      'paymentReference': monnifyRes['paymentReference'] ?? '',
+      'amount': amount,
+      'currencyCode': currencyCode,
+      'customerEmail': customerEmail,
+      'customerName': customerName,
+      'paymentMethods': paymentMethods,
+      'raw': monnifyRes,
+      'createdAt': DateTime.now(),
+    };
+  }
+
+  // INIT PAYMENT — POST /api/v1/merchant/bank-transfer/init-payment
+  Future<Map<String, dynamic>> initPayment({
+    required String transactionReference,
+    required double amount,
+    String currencyCode = 'NGN',
+    required String customerEmail,
+    required String customerName,
+    String? contractCode,
+  }) async {
+    final cc = (contractCode ?? MonnifyConfig.contractCode).trim();
+    if (MonnifyConfig.useDirect && cc.isEmpty) {
+      throw MonnifyException.local(
+        operation: 'initPayment',
+        message: 'Monnify contractCode missing',
+        requestContext: {'contractCode': cc},
+      );
+    }
+    final payload = <String, dynamic>{
+      'transactionReference': transactionReference,
+      'amount': amount,
+      'currencyCode': currencyCode,
+      'customerEmail': customerEmail,
+      'customerName': customerName,
+    };
+    Map<String, dynamic> monnifyRes;
+    if (MonnifyConfig.useDirect) {
+      final token = await _getAccessToken();
+      final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/merchant/bank-transfer/init-payment');
+      final res = await http.post(uri, headers: _bearerHeaders(token), body: jsonEncode(payload));
+      _log('[Monnify] initPayment → ${res.statusCode} ${res.body}');
+      if (res.statusCode != 200) {
+        throw MonnifyException.fromHttp(
+          operation: 'initPayment',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v1/merchant/bank-transfer/init-payment',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+        );
+      }
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      monnifyRes = (body['responseBody'] as Map?)?.cast<String, dynamic>() ?? body;
+    } else {
+      final uri = Uri.parse('$_railwayBase/monnifyInitPayment');
+      final res = await http.post(uri, headers: await _proxyHeaders(), body: jsonEncode(payload));
+      _log('[Monnify] initPayment → ${res.statusCode} ${res.body}');
+      if (res.statusCode != 200) {
+        throw MonnifyException.fromHttp(
+          operation: 'initPayment',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'POST /api/v1/merchant/bank-transfer/init-payment (via Railway proxy monnifyInitPayment)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: payload,
+        );
+      }
+      final decoded = jsonDecode(res.body);
+      final decodedMap = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      final body = decodedMap['responseBody'];
+      monnifyRes = body is Map ? Map<String, dynamic>.from(body) : decodedMap;
+    }
+    return {
+      'accountNumber': monnifyRes['accountNumber'] ?? '',
+      'bankCode': monnifyRes['bankCode'] ?? '',
+      'bankName': monnifyRes['bankName'] ?? '',
+      'description': monnifyRes['description'] ?? '',
+      'transactionReference': transactionReference,
+      'amount': amount,
+      'currencyCode': currencyCode,
+      'customerEmail': customerEmail,
+      'customerName': customerName,
+      'raw': monnifyRes,
+      'createdAt': DateTime.now(),
+    };
+  }
+
+  /// Monnify banks payloads arrive in several shapes depending on the path:
+  /// direct API → `{"responseBody":{"content":[...]}}`, Railway proxy →
+  /// bare `[...]` (the proxy returns `responseBody` unwrapped). Accept all
+  /// of them instead of casting the body to a Map (which threw on the
+  /// proxy's bare-array response).
+  List<Map<String, dynamic>> _parseBankList(dynamic decoded) {
+    dynamic list;
+    if (decoded is List) {
+      list = decoded;
+    } else if (decoded is Map) {
+      final responseBody = decoded['responseBody'];
+      if (responseBody is List) {
+        list = responseBody;
+      } else if (responseBody is Map) {
+        list = responseBody['content'];
+      }
+      list ??= decoded['content'];
+    }
+    if (list is! List) return [];
+    return list.whereType<Map>().map((entry) => entry.cast<String, dynamic>()).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getBanks() async {
+    if (MonnifyConfig.useDirect) {
+      final token = await _getAccessToken();
+      final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/bank-transfer/banks');
+      final res = await http.get(uri, headers: _bearerHeaders(token));
+      if (res.statusCode != 200) {
+        throw MonnifyException.fromHttp(
+          operation: 'getBanks',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'GET /api/v1/bank-transfer/banks',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: const {},
+        );
+      }
+      return _parseBankList(jsonDecode(res.body));
+    } else {
+      final uri = Uri.parse('$_railwayBase/monnifyGetBanks');
+      final res = await http.get(uri, headers: await _proxyHeaders());
+      _log('[Monnify] getBanks → ${res.statusCode} ${res.body.length > 500 ? '${res.body.substring(0, 500)}…' : res.body}');
+      if (res.statusCode != 200) {
+        throw MonnifyException.fromHttp(
+          operation: 'getBanks',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'GET /api/v1/bank-transfer/banks (via Railway proxy monnifyGetBanks)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: const {},
+        );
+      }
+      return _parseBankList(jsonDecode(res.body));
+    }
+  }
+
   Future<Map<String, dynamic>> createReservedAccount({
     String? accountReference,
     String? accountName,
@@ -97,10 +308,18 @@ class MonnifyService {
       await MonnifyConfig.ensureConfigured();
     }
 
+    // Name enquiry: `accountName` is what payers see in their bank app
+    // (as MFY/<merchant>-<accountName>). Prefer the stored profile name;
+    // only fall back to the email prefix when no real name exists.
     final profileSnap = await UserRepository.instance.getUser(uid);
     final profile = profileSnap.data() ?? {};
     final email = (customerEmail ?? profile['email'] ?? user.email ?? '').trim();
-    final name = (customerName ?? profile['username'] ?? profile['displayName'] ?? user.displayName ?? email.split('@').first).trim();
+    final profileName = ((profile['username'] ?? profile['displayName'] ?? '') as String).trim();
+    final name = (customerName ??
+            (profileName.isNotEmpty ? profileName : null) ??
+            user.displayName ??
+            (email.contains('@') ? email.split('@').first : ''))
+        .trim();
     final resolvedAccountName = (accountName ?? name).trim();
     if (email.isEmpty || resolvedAccountName.isEmpty) {
       throw MonnifyException.local(
@@ -327,6 +546,116 @@ class MonnifyService {
 
     if (kDebugMode) debugPrint('[Monnify] saved $accountRef for $uid');
     return doc;
+  }
+
+  /// True when [name] looks like a truncated/default enquiry name
+  /// (short initials-like values such as "INN") rather than a real name.
+  static bool isTruncatedAccountName(String? name) {
+    final n = (name ?? '').trim();
+    if (n.isEmpty) return true;
+    if (n.length <= 4 && !n.contains(' ')) return true;
+    return false;
+  }
+
+  /// Fix the name-enquiry display name for an existing reserved account
+  /// via Monnify's KYC-info update endpoint, then re-persist locally.
+  /// Displayed to payers as `MFY/<accountName>` in their bank apps.
+  Future<Map<String, dynamic>> updateAccountName(
+    String reference,
+    String newAccountName,
+  ) async {
+    final ref = reference.trim();
+    final name = newAccountName.trim();
+    if (ref.isEmpty || name.isEmpty) {
+      throw MonnifyException.local(
+        operation: 'updateAccountName',
+        message: 'Account reference and name are required.',
+        requestContext: {'accountReference': ref, 'accountName': name},
+      );
+    }
+    Map<String, dynamic> monnifyRes;
+    if (MonnifyConfig.useDirect) {
+      final token = await _getAccessToken();
+      final uri = Uri.parse('${MonnifyConfig.baseUrl}/api/v1/bank-transfer/reserved-accounts/${Uri.encodeComponent(ref)}/kyc-info');
+      final res = await http.put(
+        uri,
+        headers: _bearerHeaders(token),
+        body: jsonEncode({'accountName': name}),
+      );
+      _log('[Monnify] rename $ref → ${res.statusCode} ${res.body}');
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw MonnifyException.fromHttp(
+          operation: 'updateAccountName',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'PUT /api/v1/bank-transfer/reserved-accounts/{accountReference}/kyc-info',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: {'accountReference': ref, 'accountName': name},
+        );
+      }
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      monnifyRes = (decoded['responseBody'] as Map?)?.cast<String, dynamic>() ?? decoded;
+    } else {
+      final uri = Uri.parse('$_railwayBase/monnifyUpdateReservedAccountName');
+      final res = await http.post(
+        uri,
+        headers: await _proxyHeaders(),
+        body: jsonEncode({'reference': ref, 'accountName': name}),
+      );
+      _log('[Monnify] rename $ref → ${res.statusCode} ${res.body}');
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw MonnifyException.fromHttp(
+          operation: 'updateAccountName',
+          endpoint: uri.toString(),
+          monnifyEndpoint: 'PUT /api/v1/bank-transfer/reserved-accounts/{accountReference}/kyc-info (via Railway proxy monnifyUpdateReservedAccountName)',
+          statusCode: res.statusCode,
+          body: res.body,
+          requestContext: {'accountReference': ref, 'accountName': name},
+        );
+      }
+      final decoded = jsonDecode(res.body);
+      final decodedMap = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      final body = decodedMap['responseBody'];
+      monnifyRes = body is Map ? Map<String, dynamic>.from(body) : decodedMap;
+    }
+
+    // Re-fetch authoritative details, then persist so every local copy
+    // shows the fixed name.
+    try {
+      return await recoverReservedAccountByReference(ref);
+    } catch (_) {
+      return monnifyRes;
+    }
+  }
+
+  /// Self-heal a truncated enquiry name: if the persisted accountName
+  /// looks truncated, rename it to the user's profile name.
+  Future<Map<String, dynamic>?> ensureDisplayName() async {
+    final existing = await _findExistingAccount();
+    if (existing == null) return null;
+    final current = (existing['accountName'] ?? '').toString().trim();
+    if (!isTruncatedAccountName(current)) return existing;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return existing;
+    String profileName = '';
+    try {
+      final snap = await _tenant.userDoc(uid).get();
+      final data = snap.data() ?? {};
+      profileName = ((data['username'] ?? data['displayName'] ?? '') as String).trim();
+    } catch (_) {}
+    final user = FirebaseAuth.instance.currentUser;
+    final desired = profileName.isNotEmpty
+        ? profileName
+        : ((user?.displayName ?? '').trim().isNotEmpty ? user!.displayName!.trim() : '');
+    if (desired.isEmpty || desired == current) return existing;
+    final ref = (existing['accountReference'] ?? '').toString().trim();
+    if (ref.isEmpty) return existing;
+    try {
+      return await updateAccountName(ref, desired);
+    } catch (e) {
+      debugPrint('[Monnify] ensureDisplayName failed:\n${monnifySupportReportFor(e)}');
+      return existing;
+    }
   }
 
   /// Deterministic per-user accountReference. Same user → same reference

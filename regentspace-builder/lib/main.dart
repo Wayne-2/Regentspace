@@ -7,6 +7,7 @@ import 'config/build_config.dart';
 import 'firebase_options.dart';
 import 'service/app_tenant.dart';
 import 'service/monnify_config.dart';
+import 'service/monnify_service.dart';
 import 'service/datastation_config.dart';
 import 'service/notification_store.dart';
 import 'service/app_notifications.dart';
@@ -99,6 +100,11 @@ void main() async {
     } catch (e) {
       if (kDebugMode) print('[Boot] DataStation config load failed: $e');
     }
+    // Self-heal a truncated Monnify enquiry name (e.g. "INN" → profile
+    // name) without blocking the UI.
+    try {
+      await MonnifyService.instance.ensureDisplayName().timeout(const Duration(seconds: 8));
+    } catch (_) {}
   });
 }
 

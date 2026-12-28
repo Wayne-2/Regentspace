@@ -370,6 +370,7 @@ class BuildTracker {
       await PushNotificationService.instance.showBuildNotification(
         appName: build.appName,
         buildId: build.buildId,
+        completedAt: build.createdAt,
       );
     } catch (_) {}
   }

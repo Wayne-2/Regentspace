@@ -79,6 +79,9 @@ class MonnifyConfig {
   static const String fnCreateReservedAccount = 'monnifyCreateReservedAccount';
   static const String fnDisburse = 'monnifyDisburse';
   static const String fnWebhook = 'monnifyWebhook';
+  static const String fnInitTransaction = 'monnifyInitTransaction';
+  static const String fnInitPayment = 'monnifyInitPayment';
+  static const String fnGetBanks = 'monnifyGetBanks';
 
   static Future<void> loadFromFirestore() async {
     // Release builds go through the Railway proxy, which holds the

@@ -203,8 +203,14 @@ class PushNotificationService {
     await _local.show(8888, title, body, details, payload: 'test');
   }
 
-  /// Show a build completion notification
-  Future<void> showBuildNotification({required String appName, required String buildId}) async {
+  /// Show a build completion notification. The APK is retained on the
+  /// build server for 4 hours only (storage conservation) — say so
+  /// explicitly so users download/install in time.
+  Future<void> showBuildNotification({
+    required String appName,
+    required String buildId,
+    DateTime? completedAt,
+  }) async {
     const androidDetails = AndroidNotificationDetails(
       'regentspace_channel',
       'Regentspace Notifications',
@@ -215,10 +221,13 @@ class PushNotificationService {
       color: Color(0xFF740690),
     );
     const details = NotificationDetails(android: androidDetails, iOS: DarwinNotificationDetails());
+    final deadline = (completedAt ?? DateTime.now()).add(const Duration(hours: 4));
+    final time = '${deadline.hour.toString().padLeft(2, '0')}:${deadline.minute.toString().padLeft(2, '0')}';
     await _local.show(
       buildId.hashCode,
-      'Build Complete',
-      '$appName is ready to download',
+      'Build Complete — download within 4 hours',
+      '$appName is ready. Download/install it before $time (4 hours) — '
+      'afterwards the APK is cleared from the build server to conserve storage.',
       details,
       payload: 'build:$buildId',
     );
