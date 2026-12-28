@@ -3,6 +3,7 @@
 //      MONNIFY_WEBHOOK_KEY (webhook signature), FUNCTIONS_ADMIN_KEY (enables /monnifyDisburse),
 //      MONNIFY_MERCHANT_BVN / MONNIFY_MERCHANT_NIN (11 digits, attached to reserved accounts),
 //      FIREBASE_PROJECT_ID (default regentsspace), FIREBASE_SERVICE_ACCOUNT_JSON (webhook persistence)
+// ID tokens are accepted from FIREBASE_PROJECT_ID and from the builder project (generated apps).
 // Client routes require a Firebase ID token (Authorization: Bearer ...).
 import { createHmac, createPublicKey, createSign, createVerify, timingSafeEqual } from "node:crypto";
 
@@ -38,7 +39,7 @@ async function getToken() {
   return token as string;
 }
 
-async function monnify(method: "GET" | "POST", path: string, payload?: unknown) {
+async function monnify(method: "GET" | "POST" | "PUT", path: string, payload?: unknown) {
   const { baseUrl } = creds();
   const res = await fetch(baseUrl + path, {
     method,
@@ -73,7 +74,8 @@ async function firebaseUid(req: Request): Promise<string> {
   const project = trim(env.FIREBASE_PROJECT_ID) || "regentsspace";
   const now = Math.floor(Date.now() / 1000);
   if (header.alg !== "RS256" || typeof header.kid !== "string") throw bad();
-  if (payload.iss !== `https://securetoken.google.com/${project}` || payload.aud !== project) throw bad();
+  const projects = [project, "regentspace-builder"]; // main app, generated apps
+  if (!projects.includes(payload.aud) || payload.iss !== `https://securetoken.google.com/${payload.aud}`) throw bad();
   if (!payload.sub || !payload.exp || payload.exp <= now || payload.iat > now + 300) throw bad();
   if (Date.now() > jwksExp) {
     const r = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
@@ -93,7 +95,26 @@ async function firebaseUid(req: Request): Promise<string> {
 // Clients post the payload directly; also accept a { data: {...} } wrapper.
 const unwrap = (b: any) => (b && typeof b.data === "object" && b.data ? b.data : b ?? {});
 
-const routes: Record<string, (b: any, req: Request) => Promise<unknown>> = {
+// Both apps create accounts as REGENT_{uid}, so the reference itself proves ownership.
+function ownReference(b: any, uid: string): string {
+  const ref = trim(b.reference ?? b.accountReference);
+  if (!ref) throw new HttpError(400, "Missing required field(s): reference", { missing: ["reference"] }, "missing_fields");
+  const own = `REGENT_${uid.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+  if (ref !== own && !ref.startsWith(`${own}_`)) throw new HttpError(403, "This account belongs to another user.", {}, "forbidden");
+  return encodeURIComponent(ref);
+}
+
+const routes: Record<string, (b: any, req: Request, uid: string) => Promise<unknown>> = {
+  monnifyGetReservedAccount: (b, _req, uid) =>
+    monnify("GET", `/api/v2/bank-transfer/reserved-accounts/${ownReference(b, uid)}`),
+
+  monnifyUpdateReservedAccountName: (b, _req, uid) => {
+    const ref = ownReference(b, uid);
+    const accountName = trim(b.accountName);
+    if (!accountName) throw new HttpError(400, "Missing required field(s): accountName", { missing: ["accountName"] }, "missing_fields");
+    return monnify("PUT", `/api/v1/bank-transfer/reserved-accounts/${ref}/kyc-info`, { accountName });
+  },
+
   monnifyCreateReservedAccount: (b) => {
     const cfg = creds();
     const p: Record<string, any> = {
@@ -251,9 +272,9 @@ const server = Bun.serve({
       if (name === "monnifyWebhook") return await webhook(req);
       const fn = routes[name];
       if (!fn) return json({ error: "not_found" }, 404);
-      if (name !== "monnifyDisburse") await firebaseUid(req); // disburse uses the admin key instead
+      const uid = name === "monnifyDisburse" ? "" : await firebaseUid(req); // disburse uses the admin key instead
       const body = req.method === "POST" ? unwrap(await req.json().catch(() => ({}))) : {};
-      return json(await fn(body, req));
+      return json(await fn(body, req, uid));
     } catch (e) {
       if (e instanceof HttpError) {
         log("request_failed", { name, status: e.status, code: e.code });
