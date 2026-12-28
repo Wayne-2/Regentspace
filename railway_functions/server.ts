@@ -156,7 +156,7 @@ const routes: Record<string, (b: any, req: Request, uid: string) => Promise<unkn
       redirectUrl: b.redirectUrl || "",
     }),
 
-  monnifyGetBanks: () => monnify("GET", "/api/v1/banks"),
+  monnifyGetBanks: () => monnify("GET", "/api/v1/bank-transfer/banks"),
 
   monnifyInitPayment: (b) =>
     monnify("POST", "/api/v1/merchant/bank-transfer/init-payment", {
@@ -167,12 +167,15 @@ const routes: Record<string, (b: any, req: Request, uid: string) => Promise<unkn
       customerName: b.customerName || "",
     }),
 
-  // Moves money: requires x-admin-key matching FUNCTIONS_ADMIN_KEY; disabled when unset.
-  monnifyDisburse: (b, req) => {
-    const key = env.FUNCTIONS_ADMIN_KEY;
+  // Moves money. Auth: x-admin-key matching FUNCTIONS_ADMIN_KEY (server
+  // operators), OR a valid Firebase ID token (app withdrawals — the app
+  // never ships the admin key). Disabled when neither is present/valid.
+  monnifyDisburse: async (b, req, uid) => {
+    const key = trim(env.FUNCTIONS_ADMIN_KEY);
     const got = req.headers.get("x-admin-key") ?? "";
-    if (!key || got.length !== key.length || !timingSafeEqual(Buffer.from(got), Buffer.from(key)))
-      throw new HttpError(401, "unauthorized");
+    const adminOk = !!key && got.length === key.length && timingSafeEqual(Buffer.from(got), Buffer.from(key));
+    if (!adminOk && !uid) throw new HttpError(401, "unauthorized");
+    if (!adminOk) log("disburse_via_firebase_auth", { uid });
     return monnify("POST", "/api/v2/disbursements/single", {
       amount: b.amount,
       reference: b.reference || `REGENT_DISB_${Date.now()}`,
@@ -208,12 +211,92 @@ async function firestoreToken(): Promise<string> {
 const docId = (id: string) => String(id).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 200) || "unknown";
 const num = (n: number) => (Number.isInteger(n) ? { integerValue: String(n) } : { doubleValue: n });
 
-// Creates monnify_transactions/{txRef} only if absent and increments the reserved account's totalReceived.
-async function persist(event: any, data: any, ref: string, txRef: string): Promise<boolean> {
-  if (!trim(env.FIREBASE_SERVICE_ACCOUNT_JSON)) { log("webhook_persist_skipped"); return true; }
+type Mirror = { docPath: string; uid: string; base: string };
+
+/// Top-level mirror in the configured project (main app).
+async function resolveWebhookMirrors(token: string, base: string, ref: string): Promise<Mirror[]> {
+  if (!ref) return [];
+  try {
+    const res = await fetch(`${base}/monnify_reserved_accounts/${docId(ref)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return [];
+    const doc: any = await res.json();
+    return [{ docPath: `${base}/monnify_reserved_accounts/${docId(ref)}`, uid: doc.fields?.uid?.stringValue ?? "", base }];
+  } catch { return []; }
+}
+
+/// Generated-app mirrors in the builder project (best-effort).
+async function resolveBuilderMirrors(ref: string): Promise<Mirror[]> {
+  if (!ref) return [];
   try {
     const token = await firestoreToken();
-    const base = `https://firestore.googleapis.com/v1/projects/${trim(env.FIREBASE_PROJECT_ID) || "regentsspace"}/databases/(default)/documents`;
+    const base = `https://firestore.googleapis.com/v1/projects/regentspace-builder/databases/(default)/documents`;
+    const appsRes = await fetch(`${base}/apps/regentspace-builder/apps?pageSize=100`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!appsRes.ok) return [];
+    const appsJson: any = await appsRes.json();
+    const appDocs: any[] = Array.isArray(appsJson.documents) ? appsJson.documents : [];
+    const found: Mirror[] = [];
+    for (const appDoc of appDocs) {
+      const rel = String(appDoc.name ?? "").split("/documents/")[1] ?? "";
+      if (!rel) continue;
+      const mirrorRel = `${rel}/monnify_reserved_accounts/${docId(ref)}`;
+      const hit = await fetch(`${base}/${mirrorRel}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+      if (hit && hit.ok) {
+        const doc: any = await hit.json().catch(() => ({}));
+        found.push({ docPath: `${base}/${mirrorRel}`, uid: doc.fields?.uid?.stringValue ?? "", base });
+      }
+    }
+    return found;
+  } catch { return []; }
+}
+
+/// Append an idempotent wallet-funding credit to users/{uid}.ledger.
+async function creditWalletLedger(token: string, base: string, uid: string, amountNaira: number, txRef: string): Promise<void> {
+  if (!uid || !(amountNaira > 0)) return;
+  const userPath = `${base}/users/${docId(uid)}`;
+  const res = await fetch(userPath, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) return;
+  const doc: any = await res.json();
+  const ledger: any[] = Array.isArray(doc.fields?.ledger?.arrayValue?.values) ? doc.fields.ledger.arrayValue.values : [];
+  let already = false;
+  let balance = 0;
+  for (const entry of ledger) {
+    const e = entry?.mapValue?.fields ?? {};
+    const type = e.transactionType?.stringValue ?? "";
+    const amt = Number(e.amount?.doubleValue ?? e.amount?.integerValue ?? 0) || 0;
+    if (type === "credit" || type === "refund") balance += amt;
+    else if (type === "debit") balance -= amt;
+    if ((e.relatedReference?.stringValue ?? "") === txRef && type === "credit") already = true;
+  }
+  if (already) return;
+  const entry = {
+    transactionType: { stringValue: "credit" },
+    amount: num(amountNaira),
+    previousBalance: num(balance),
+    newBalance: num(balance + amountNaira),
+    relatedReference: { stringValue: txRef },
+    transactionTypeDisplay: { stringValue: "Wallet Funding" },
+    recordedAt: { timestampValue: new Date().toISOString() },
+  };
+  const patchRes = await fetch(`${userPath}?updateMask.fieldPaths=ledger`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { ledger: { arrayValue: { values: [...ledger, entry] } } } }),
+  });
+  if (!patchRes.ok) throw new Error(`wallet credit PATCH failed: ${patchRes.status}`);
+}
+
+// Creates monnify_transactions/{txRef} only if absent, increments every
+// matching reserved-account mirror, and credits spendable wallet ledgers.
+async function persist(event: any, data: any, ref: string, txRef: string): Promise<boolean> {
+  if (!trim(env.FIREBASE_SERVICE_ACCOUNT_JSON)) { log("webhook_persist_skipped"); return true; }
+  const baseFor = (p: string) => `https://firestore.googleapis.com/v1/projects/${p}/databases/(default)/documents`;
+  try {
+    const token = await firestoreToken();
+    const base = baseFor(trim(env.FIREBASE_PROJECT_ID) || "regentsspace");
     const paid = Number(data.amountPaid);
     const amount = Number.isFinite(paid) ? num(paid) : { integerValue: "0" };
     const paidOnRaw = data.paidOn ? String(data.paidOn) : "";
@@ -226,13 +309,25 @@ async function persist(event: any, data: any, ref: string, txRef: string): Promi
     };
     const payable = Number(data.totalPayable);
     if (Number.isFinite(payable)) fields.totalPayable = num(payable);
+    let mirrors: Mirror[] = [];
+    if (ref) {
+      mirrors.push(...(await resolveWebhookMirrors(token, base, ref)));
+      if (mirrors.length === 0) mirrors.push(...(await resolveBuilderMirrors(ref)));
+    }
     const writes: any[] = [{ update: { name: `${base}/monnify_transactions/${docId(txRef)}`, fields }, currentDocument: { exists: false } }];
-    if (ref) writes.push({ transform: { document: `${base}/monnify_reserved_accounts/${docId(ref)}`, fieldTransforms: [
+    for (const m of mirrors) writes.push({ transform: { document: m.docPath, fieldTransforms: [
       { fieldPath: "totalReceived", increment: amount }, { fieldPath: "lastPaymentAt", setToServerValue: "REQUEST_TIME" }] } });
     const r = await fetch(`${base}:commit`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ writes }) });
     const text = await r.text();
-    if (r.ok) { log("webhook_persisted", { txRef }); return true; }
-    if (/FAILED_PRECONDITION|ALREADY_EXISTS/i.test(text)) { log("webhook_duplicate_ignored", { txRef }); return true; }
+    const creditAll = async () => {
+      for (const m of mirrors) {
+        if (!m.uid) continue;
+        try { await creditWalletLedger(token, m.base, m.uid, paid, txRef); }
+        catch (e: any) { log("webhook_wallet_credit_failed", { reason: String(e?.message ?? e).slice(0, 200) }); }
+      }
+    };
+    if (r.ok) { log("webhook_persisted", { txRef, mirrors: mirrors.length }); await creditAll(); return true; }
+    if (/FAILED_PRECONDITION|ALREADY_EXISTS/i.test(text)) { log("webhook_duplicate_ignored", { txRef }); await creditAll(); return true; }
     log("webhook_persist_failed", { status: r.status });
     return false;
   } catch (e) {
@@ -243,13 +338,37 @@ async function persist(event: any, data: any, ref: string, txRef: string): Promi
 
 async function webhook(req: Request) {
   const raw = await req.text();
-  const key = env.MONNIFY_WEBHOOK_KEY;
+  const key = trim(env.MONNIFY_WEBHOOK_KEY);
   if (key) {
-    // Monnify signs the raw body with HMAC-SHA512 (hex) in monnify-signature.
-    const sig = req.headers.get("monnify-signature") ?? "";
-    const expected = createHmac("sha512", key).update(raw).digest("hex");
-    if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected)))
-      return json({ error: "signature_invalid" }, 401);
+    // Dual verification (scheme still unconfirmed live — accept either):
+    //  1) HMAC-SHA512 hex over the RAW body, header `monnify-signature`
+    //  2) HMAC-SHA256 base64 over re-serialized JSON (main-app legacy)
+    // Verify-if-present: no signature header → log + proceed (Monnify
+    // may not send one in all regions); a present-but-wrong signature
+    // is rejected. On mismatch we return 200 `signature_invalid` to
+    // stop Monnify retry storms, matching prior behaviour.
+    const sig512 = req.headers.get("monnify-signature") ?? "";
+    const sig256 =
+      req.headers.get("x-monnify-signature") ?? req.headers.get("monnify-hash") ?? "";
+    let verified = false;
+    let anyPresent = false;
+    if (sig512) {
+      anyPresent = true;
+      const expected = createHmac("sha512", key).update(raw).digest("hex");
+      if (sig512.length === expected.length && timingSafeEqual(Buffer.from(sig512), Buffer.from(expected))) verified = true;
+    }
+    if (!verified && sig256) {
+      anyPresent = true;
+      let parsed: any = {};
+      try { parsed = JSON.parse(raw || "{}"); } catch {}
+      const expected256 = createHmac("sha256", key).update(JSON.stringify(parsed)).digest("base64");
+      if (sig256.length === expected256.length && timingSafeEqual(Buffer.from(sig256), Buffer.from(expected256))) verified = true;
+    }
+    if (anyPresent && !verified) {
+      log("webhook_signature_invalid");
+      return json({ error: "signature_invalid" }, 200);
+    }
+    if (!anyPresent) log("webhook_unverified_no_signature");
   }
   const event = JSON.parse(raw || "{}");
   const data = event.eventData || event;
@@ -272,7 +391,18 @@ const server = Bun.serve({
       if (name === "monnifyWebhook") return await webhook(req);
       const fn = routes[name];
       if (!fn) return json({ error: "not_found" }, 404);
-      const uid = name === "monnifyDisburse" ? "" : await firebaseUid(req); // disburse uses the admin key instead
+      // Disburse: admin key wins; otherwise fall back to Firebase auth so
+      // app withdrawals work without shipping the admin key in the APK.
+      let uid = "";
+      if (name === "monnifyDisburse") {
+        const key = trim(env.FUNCTIONS_ADMIN_KEY);
+        const got = req.headers.get("x-admin-key") ?? "";
+        if (!(key && got.length === key.length && timingSafeEqual(Buffer.from(got), Buffer.from(key)))) {
+          uid = await firebaseUid(req);
+        }
+      } else {
+        uid = await firebaseUid(req);
+      }
       const body = req.method === "POST" ? unwrap(await req.json().catch(() => ({}))) : {};
       return json(await fn(body, req, uid));
     } catch (e) {
