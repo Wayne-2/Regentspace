@@ -138,6 +138,14 @@ class UserRepository {
   /// Ensure a minimal user doc exists (call after login).
   Future<void> ensureUserDoc(User user) async {
     try {
+      // Self-register this generated app (idempotent) so the RegentSpace
+      // main-app dashboard can list it + read its end users. createdBy is
+      // preserved on re-registration (merge keeps the original creator).
+      await AppTenant.current.registerApp(
+        createdBy: user.uid,
+        appName: '',
+        packageName: '',
+      );
       await _users.doc(user.uid).set({
         'uid': user.uid,
         'email': (user.email ?? '').trim().toLowerCase(),
@@ -156,9 +164,9 @@ class UserRepository {
 
   /// Derive the current wallet balance from the financial ledger document.
   /// Reads the most recent ledger entry to calculate the running balance.
-  Future<double> deriveWalletBalanceFromLedger() async {
+  Future<double> deriveWalletBalanceFromLedger({String? uidOverride}) async {
     try {
-      final snap = await _users.doc(FirebaseAuth.instance.currentUser?.uid ?? '').get();
+      final snap = await _users.doc(uidOverride ?? FirebaseAuth.instance.currentUser?.uid ?? '').get();
       final data = snap.data();
       final ledger = data?['ledger'] as List<dynamic>? ?? [];
       if (ledger.isEmpty) return 0.0;
@@ -181,18 +189,31 @@ class UserRepository {
 
   /// Save a wallet ledger entry for financial tracking.
   /// Each purchase, refund, or deposit creates a ledger entry.
-  /// The ledger is the authoritative source for wallet balance —
+  /// The ledger is the authoritative source for spendable balance —
   /// never calculate balance from frontend-reported success alone.
+  /// Idempotent on [relatedReference]: re-saving with the same reference
+  /// is a no-op (webhook retries/replays must never double-credit).
   Future<void> saveWalletLedgerEntry({
     required String transactionType, // 'debit', 'credit', 'refund'
     required double amount,
     required double previousBalance,
     required double newBalance,
     required String relatedReference, // transaction reference or requestId
-    required String transactionTypeDisplay, // 'Airtime Purchase', 'Plustive Refund', etc.
+    required String transactionTypeDisplay, // 'Airtime Purchase', 'DataStation Refund', etc.
+    String? uidOverride,
   }) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return;
+    final uid = uidOverride ?? FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    final doc = _users.doc(uid);
+    try {
+      final snap = await doc.get();
+      final ledger = snap.data()?['ledger'] as List<dynamic>? ?? [];
+      final already = ledger.any((e) =>
+          e is Map &&
+          e['relatedReference']?.toString() == relatedReference &&
+          e['transactionType']?.toString() == transactionType);
+      if (already) return;
+    } catch (_) {}
     final data = {
       'transactionType': transactionType,
       'amount': amount,
@@ -203,9 +224,29 @@ class UserRepository {
       'recordedAt': FieldValue.serverTimestamp(),
     };
     // Append to the ledger array using array union for idempotency
-    await _users.doc(uid).set({
+    await doc.set({
       'ledger': FieldValue.arrayUnion([data]),
     }, SetOptions(merge: true));
+  }
+
+  /// Credit a user's spendable wallet from a Monnify funding webhook.
+  /// [uid] is the account owner (resolved from the reserved-account
+  /// mirror by the caller); idempotent on [transactionReference].
+  Future<void> creditWalletFromMonnify({
+    required String uid,
+    required double amountNaira,
+    required String transactionReference,
+  }) async {
+    final prevBal = await deriveWalletBalanceFromLedger(uidOverride: uid);
+    await saveWalletLedgerEntry(
+      transactionType: 'credit',
+      amount: amountNaira,
+      previousBalance: prevBal,
+      newBalance: prevBal + amountNaira,
+      relatedReference: transactionReference,
+      transactionTypeDisplay: 'Wallet Funding',
+      uidOverride: uid,
+    );
   }
 
   Future<void> updateProfile(String uid, Map<String, dynamic> patch) =>

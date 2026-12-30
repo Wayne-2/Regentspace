@@ -9,7 +9,7 @@ import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../theme/app_theme.dart';
-import '../../components/app_logo.dart';
+import '../../components/recover_account_dialog.dart';
 import '../../service/user_repository.dart';
 import '../../auth_page/verificationpage.dart';
 import '../../service/auth_service.dart';
@@ -33,6 +33,14 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> {
+  @override
+  void initState() {
+    super.initState();
+    // Self-heal a truncated Monnify enquiry name (e.g. "INN" → profile
+    // name) without blocking the UI.
+    unawaited(MonnifyService.instance.ensureDisplayName().catchError((_) => null));
+  }
+
   final List<String> images = const ['assets/ads1.png', 'assets/ads2.png'];
 
   // Static mock data — no API
@@ -192,6 +200,11 @@ class _DashboardState extends State<Dashboard> {
                               Text(isHidden ? '₦••••••' : '₦0.00', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: Color.fromARGB(255, 78, 6, 102), letterSpacing: -0.5)),
                               const SizedBox(height: 2),
                               const Text('Virtual account is being created...', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w400, color: Color.fromARGB(190, 25, 27, 35))),
+                              const SizedBox(height: 6),
+                              GestureDetector(
+                                onTap: () => showRecoverAccountDialog(context),
+                                child: const Text('Already created? Recover it', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF740690), decoration: TextDecoration.underline)),
+                              ),
                             ],
                           ),
                         ),
@@ -206,7 +219,11 @@ class _DashboardState extends State<Dashboard> {
                         : FirebaseFirestore.instance.collection('monnify_reserved_accounts').doc(acctRef).snapshots(),
                     builder: (context, acctSnap) {
                       final acctData = acctSnap.data?.data();
-                      final balance = (acctData?['totalReceived'] as num?) ?? (primary?['balance'] as num?) ?? 0;
+                      final received = (acctData?['totalReceived'] as num?)?.toDouble();
+                      final withdrawn = (acctData?['totalWithdrawn'] as num?)?.toDouble() ?? 0;
+                      final balance = received != null
+                          ? (received - withdrawn < 0 ? 0.0 : received - withdrawn)
+                          : (primary?['balance'] as num?) ?? 0;
                       final ts = (acctData?['lastPaymentAt'] as Timestamp?) ??
                           (acctData?['updatedAt'] as Timestamp?) ??
                           (userData?['updatedAt'] as Timestamp?);
@@ -485,7 +502,12 @@ class _DashboardState extends State<Dashboard> {
                           top: -18,
                           child: Transform.rotate(
                             angle: 20 * 3.14159265359 / 180,
-                            child: const AppLogo(size: 152, animate: false),
+                            child: Image.asset(
+                              'assets/logo.png',
+                              width: 140,
+                              height: 140,
+                              fit: BoxFit.contain,
+                            ),
                           ),
                         ),
                       ],
@@ -494,13 +516,15 @@ class _DashboardState extends State<Dashboard> {
                 ),
               ),
               const SizedBox(height: 16),
-              // ── Build result banner ──
-              _BuildResultBanner(),
+              // ── Your Apps banner (replaces the old build-result banner:
+              // same footprint, now with app icon/name + preview/install,
+              // plus all build-status details: elapsed, cancel, download,
+              // dismiss, error) ──
+              const YourAppsSection(),
+              const SizedBox(height: 16),
               // ── Publish to Play Store (shown once a build completes) ──
               const _PlayStoreUploadBanner(),
               const SizedBox(height: 16),
-              // ── Your generated apps: preview + install ──
-              const YourAppsSection(),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -903,18 +927,15 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // Bank account card
+                                  // ── Primary bank card ──
                                   Container(
                                     width: double.infinity,
                                     padding: const EdgeInsets.all(18),
                                     decoration: BoxDecoration(
-                                      gradient: const LinearGradient(
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                        colors: [Color(0xFFFAF5FF), Color(0xFFF3E8FF)],
-                                      ),
+                                      color: AppColors.primarySoft,
+                                      border: Border.all(color: AppColors.primaryLight),
                                       borderRadius: BorderRadius.circular(22),
-                                      border: Border.all(color: const Color(0xFFEAC5F7).withValues(alpha: 0.5)),
+                                      boxShadow: AppShadows.card,
                                     ),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -927,19 +948,35 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                               decoration: BoxDecoration(
                                                 color: Colors.white,
                                                 borderRadius: BorderRadius.circular(14),
-                                                boxShadow: [BoxShadow(color: const Color(0xFF740690).withValues(alpha: 0.1), blurRadius: 8, offset: const Offset(0, 2))],
                                               ),
-                                              child: const Icon(Icons.account_balance_rounded, size: 20, color: Color(0xFF740690)),
+                                              child: const Icon(Icons.account_balance_rounded, size: 20, color: AppColors.primary),
                                             ),
                                             const SizedBox(width: 14),
                                             Expanded(
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
-                                                  Text(bankName, style: const TextStyle(fontFamily: 'DMSans', fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF2E0342))),
+                                                  Text(
+                                                    bankName,
+                                                    style: const TextStyle(fontFamily: 'DMSans', fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.primary),
+                                                  ),
                                                   const SizedBox(height: 1),
-                                                  Text(acctName, style: TextStyle(fontFamily: 'DMSans', fontSize: 11.5, color: Colors.black.withValues(alpha: 0.45))),
+                                                  Text(
+                                                    acctName,
+                                                    style: AppTextStyles.caption(),
+                                                  ),
                                                 ],
+                                              ),
+                                            ),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: Colors.white,
+                                                borderRadius: BorderRadius.circular(99),
+                                              ),
+                                              child: const Text(
+                                                'VIRTUAL',
+                                                style: TextStyle(fontFamily: 'DMSans', fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 0.6, color: AppColors.primary),
                                               ),
                                             ),
                                           ],
@@ -954,12 +991,17 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                             decoration: BoxDecoration(
                                               color: Colors.white,
                                               borderRadius: BorderRadius.circular(14),
-                                              border: Border.all(color: const Color(0xFFEAC5F7).withValues(alpha: 0.6)),
                                             ),
                                             child: Row(
                                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                               children: [
-                                                Text(acctNo, style: const TextStyle(fontFamily: 'DMSans', fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF1A1A1E), letterSpacing: 1.5)),
+                                                Flexible(
+                                                  child: Text(
+                                                    acctNo,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(fontFamily: 'DMSans', fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF1A1A1E), letterSpacing: 1.5),
+                                                  ),
+                                                ),
                                                 Container(
                                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                                   decoration: BoxDecoration(
@@ -979,36 +1021,6 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
                                             ),
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  ),
-
-                                  const SizedBox(height: 16),
-
-                                  // Tips
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(16),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFAFAFA),
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        const Row(
-                                          children: [
-                                            Icon(Icons.lightbulb_rounded, size: 15, color: Color(0xFFF59E0B)),
-                                            SizedBox(width: 8),
-                                            Text('How it works', style: TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF1A1A1E))),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 12),
-                                        _TipRow(text: 'Transfer from any bank app to your $bankName account'),
-                                        const SizedBox(height: 8),
-                                        const _TipRow(text: 'Funds reflect instantly — pull down to refresh'),
-                                        const SizedBox(height: 8),
-                                        const _TipRow(text: 'Your dedicated account — save it for future top-ups'),
                                       ],
                                     ),
                                   ),
@@ -1080,453 +1092,20 @@ class _AddMoneySheetState extends State<_AddMoneySheet> {
   }
 }
 
-class _TipRow extends StatelessWidget {
-  final String text;
-  const _TipRow({required this.text});
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          margin: const EdgeInsets.only(top: 3),
-          width: 5,
-          height: 5,
-          decoration: const BoxDecoration(color: Color(0xFF740690), shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 10),
-        Expanded(child: Text(text, style: TextStyle(fontFamily: 'DMSans', fontSize: 12, color: Colors.black.withValues(alpha: 0.55), height: 1.4))),
-      ],
-    );
-  }
-}
-
-class _BuildResultBanner extends StatefulWidget {
-  @override
-  State<_BuildResultBanner> createState() => _BuildResultBannerState();
-}
-
-class _BuildResultBannerState extends State<_BuildResultBanner> {
-  Timer? _elapsedTimer;
-  Duration _elapsed = Duration.zero;
-
-  @override
-  void initState() {
-    super.initState();
-    _startElapsedTimer();
-  }
-
-  void _startElapsedTimer() {
-    _elapsedTimer?.cancel();
-    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) {
-        _elapsedTimer?.cancel();
-        return;
-      }
-      final builds = BuildTracker.instance.builds.value;
-      final active = builds.where((b) => b.status == 'building' || b.status == 'preparing');
-      if (active.isEmpty) {
-        _elapsedTimer?.cancel();
-        return;
-      }
-      setState(() {
-        _elapsed += const Duration(seconds: 1);
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    _elapsedTimer?.cancel();
-    super.dispose();
-  }
-
-  String _fmtElapsed(Duration d) {
-    final m = d.inMinutes;
-    final s = d.inSeconds % 60;
-    if (m == 0) return '${s}s';
-    return '${m}m ${s}s';
-  }
-
-  void _showCancelDialog(BuildContext context, BuildInfo build) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        backgroundColor: Colors.white,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
-        title: Text('Cancel Build?', textAlign: TextAlign.center, style: AppTextStyles.title(color: AppColors.textPrimary)),
-        content: Text(
-          'Are you sure you want to cancel building "${build.appName}"? This cannot be undone.',
-          textAlign: TextAlign.center,
-          style: AppTextStyles.body(color: AppColors.textSecondary),
-        ),
-        actions: [
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: const RoundedRectangleBorder(),
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-                child: Text('No, keep', style: AppTextStyles.body(color: AppColors.textSecondary)),
-              ),
-              const Divider(height: 0.5, thickness: 0.5, color: AppColors.border),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  BuildTracker.instance.cancelBuild(build.buildId);
-                },
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: const RoundedRectangleBorder(),
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-                child: Text('Yes, cancel', style: AppTextStyles.body(color: AppColors.error).copyWith(fontWeight: FontWeight.w600)),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<List<BuildInfo>>(
-      valueListenable: BuildTracker.instance.builds,
-      builder: (context, builds, _) {
-        if (builds.isEmpty) return const SizedBox.shrink();
-
-        final latest = builds.first;
-        final isBuilding = latest.status == 'building' || latest.status == 'preparing';
-        final isCompleted = latest.status == 'completed';
-        final isFailed = latest.status == 'failed';
-        final isCancelled = latest.status == 'cancelled';
-
-        // Restart timer when build starts
-        if (isBuilding && (_elapsedTimer == null || !_elapsedTimer!.isActive)) {
-          _elapsed = DateTime.now().difference(latest.createdAt);
-          _startElapsedTimer();
-        }
-
-        final bgColor = isCompleted
-            ? const Color(0xFFE8F5E9)
-            : isFailed || isCancelled
-                ? const Color(0xFFFFEBEE)
-                : const Color(0xFFF3E5F5);
-        final borderColor = isCompleted
-            ? const Color(0xFF00875A)
-            : isFailed || isCancelled
-                ? const Color(0xFFC62828)
-                : const Color(0xFF740690);
-        final iconColor = isCompleted
-            ? const Color(0xFF00875A)
-            : isFailed || isCancelled
-                ? const Color(0xFFC62828)
-                : const Color(0xFF740690);
-
-        final icon = isCompleted
-            ? Icons.check_circle_rounded
-            : isCancelled
-                ? Icons.cancel_rounded
-                : isFailed
-                    ? Icons.error_rounded
-                    : Icons.build_rounded;
-
-        final title = isCompleted
-            ? 'Build Complete'
-            : isCancelled
-                ? 'Build Cancelled'
-                : isFailed
-                    ? 'Build Failed'
-                    : 'Building ${latest.appName}...';
-
-        String subtitle;
-        if (isBuilding) {
-          subtitle = 'Elapsed: ${_fmtElapsed(_elapsed)} — Please keep the app open';
-        } else if (isCompleted) {
-          subtitle = '${latest.appName} is ready to download';
-        } else if (isFailed) {
-          subtitle = _sanitizeError(latest.error ?? 'An error occurred during build');
-        } else if (isCancelled) {
-          subtitle = 'The build was cancelled. You can restart from the canva.';
-        } else {
-          subtitle = 'Processing...';
-        }
-
-        final sizeText = latest.apkSize != null
-            ? '${(latest.apkSize! / 1024 / 1024).toStringAsFixed(1)} MB'
-            : '';
-
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: borderColor.withValues(alpha: 0.3)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: borderColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: isBuilding
-                        ? SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: iconColor,
-                            ),
-                          )
-                        : Icon(icon, size: 19, color: iconColor),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: TextStyle(fontFamily: 'DMSans', fontSize: 13, fontWeight: FontWeight.w700, color: borderColor)),
-                        const SizedBox(height: 2),
-                        Text(subtitle, style: TextStyle(fontFamily: 'DMSans', fontSize: 11, color: Colors.black.withValues(alpha: 0.55)), maxLines: 2, overflow: TextOverflow.ellipsis),
-                        if (sizeText.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(sizeText, style: TextStyle(fontFamily: 'DMSans', fontSize: 10, color: Colors.black.withValues(alpha: 0.4))),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (isBuilding) ...[
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => _showCancelDialog(context, latest),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFC62828).withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFFC62828).withValues(alpha: 0.3)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.stop_rounded, size: 14, color: Color(0xFFC62828)),
-                            SizedBox(width: 4),
-                            Text('Cancel', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFC62828))),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (isCompleted && latest.downloadUrl != null) ...[
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () async {
-                        final raw = latest.downloadUrl!;
-                        // downloadUrl is normally relative ('/download/…');
-                        // don't corrupt it if the server ever returns an
-                        // absolute URL.
-                        final url = raw.startsWith('http')
-                            ? Uri.parse(raw)
-                            : Uri.parse('$kBuildServerUrl$raw');
-                        final opened =
-                            await launchUrl(url, mode: LaunchMode.externalApplication);
-                        if (!opened && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Could not open the download link. The APK may no longer be on the build server — please rebuild.'),
-                            ),
-                          );
-                        }
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF00875A),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.download_rounded, size: 14, color: Colors.white),
-                            SizedBox(width: 4),
-                            Text('Download', style: TextStyle(fontFamily: 'DMSans', fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (isCompleted || isFailed || isCancelled) ...[
-                    const SizedBox(width: 4),
-                    GestureDetector(
-                      onTap: () => BuildTracker.instance.dismissBuild(0),
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Icon(Icons.close_rounded, size: 16, color: Colors.black.withValues(alpha: 0.4)),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              // Show error details for failed builds
-              if (isFailed && latest.error != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFC62828).withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    _sanitizeError(latest.error!),
-                    style: const TextStyle(fontFamily: 'DMSans', fontSize: 10, color: Color(0xFFC62828), height: 1.4),
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  String _sanitizeError(String error) {
-    return error
-        .replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), '')
-        .replaceAll(RegExp(r'Woah!.*?root\.\s*'), '')
-        .replaceAll(RegExp(r'/\s*'), '')
-        .replaceAll(RegExp(r'📎\s*'), '')
-        .trim();
-  }
-}
-
 class _UserListForGeneratedApp extends StatelessWidget {
   final String? uid;
   const _UserListForGeneratedApp({required this.uid});
 
   @override
   Widget build(BuildContext context) {
+    // Live rail of every generated app owned by this creator (with
+    // per-app end-user counts), reading the builder project — see
+    // UserList in newusertab.dart.
     if (uid == null) return const UserList(appId: null);
-
-    return FutureBuilder<FirebaseFirestore>(
-      future: BuilderFirestore.instance,
-      builder: (context, dbSnap) {
-        if (dbSnap.connectionState == ConnectionState.waiting) {
-          return SizedBox(
-            height: 76,
-            child: Center(
-              child: Shimmer.fromColors(
-                baseColor: Colors.grey[300]!,
-                highlightColor: Colors.grey[100]!,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(width: 32, height: 32, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8))),
-                    const SizedBox(width: 12),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(width: 100, height: 10, color: Colors.white),
-                        const SizedBox(height: 6),
-                        Container(width: 60, height: 8, color: Colors.white),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-        final db = dbSnap.data;
-        if (db == null) {
-          return const SizedBox(
-            height: 76,
-            child: Center(child: Text('Config error', style: TextStyle(fontFamily: 'DMSans', fontSize: 12, color: Color(0xFFC62828)))),
-          );
-        }
-
-        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: db
-              .collection('apps')
-              .doc('regentspace-builder')
-              .collection('apps')
-              .where('createdBy', isEqualTo: uid)
-              .snapshots(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return SizedBox(
-                height: 76,
-                child: Center(
-                  child: Shimmer.fromColors(
-                    baseColor: Colors.grey[300]!,
-                    highlightColor: Colors.grey[100]!,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(width: 32, height: 32, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8))),
-                        const SizedBox(width: 12),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(width: 100, height: 10, color: Colors.white),
-                            const SizedBox(height: 6),
-                            Container(width: 60, height: 8, color: Colors.white),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }
-            final docs = snapshot.data?.docs ?? [];
-            if (docs.isEmpty) {
-              return const SizedBox(
-                height: 76,
-                child: Center(
-                  child: Text('No new user yet', style: TextStyle(fontFamily: 'DMSans', fontSize: 12, color: Color(0xFFAAAAAA))),
-                ),
-              );
-            }
-            final appId = docs.first.id;
-            return UserList(appId: appId);
-          },
-        );
-      },
-    );
+    return UserList(createdBy: uid);
   }
 }
 
-// ================================================================
-// PUBLISH TO PLAY STORE
-// ================================================================
-
-/// Shown once the latest build has completed. Lets the creator request a
-/// managed upload to Google Play. Requests are stored on the user's own
-/// document so the Regentspace team can pick them up.
 class _PlayStoreUploadBanner extends StatelessWidget {
   const _PlayStoreUploadBanner();
 
@@ -1542,28 +1121,42 @@ class _PlayStoreUploadBanner extends StatelessWidget {
         final latest = builds.first;
         if (latest.status != 'completed') return const SizedBox.shrink();
 
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream:
-              FirebaseFirestore.instance.collection('users').doc(uid).snapshots(),
-          builder: (context, snap) {
-            final data = snap.data?.data();
-            final stored = data?['playstoreRequests'];
-            final requests = <String, dynamic>{
-              if (stored is Map)
-                for (final e in stored.entries) e.key.toString(): e.value,
-            };
-            final raw = requests[latest.appId];
-            final request = raw is Map
-                ? <String, dynamic>{
-                    for (final e in raw.entries) e.key.toString(): e.value,
-                  }
-                : null;
-            return Padding(
-              padding: const EdgeInsets.only(top: 16),
-              child: _PlayStoreBannerCard(buildInfo: latest, request: request),
-            );
-          },
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream:
+          FirebaseFirestore.instance.collection('users').doc(uid).snapshots(),
+      builder: (context, snap) {
+        final data = snap.data?.data();
+        final stored = data?['playstoreRequests'];
+        final requests = <String, dynamic>{
+          if (stored is Map)
+            for (final e in stored.entries) e.key.toString(): e.value,
+        };
+        final raw = requests[latest.appId];
+        final request = raw is Map
+            ? <String, dynamic>{
+                for (final e in raw.entries) e.key.toString(): e.value,
+              }
+            : null;
+        // Live ledger-derived balance for the >₦1,000 gate.
+        double balance = 0;
+        final ledger = data?['ledger'] as List? ?? [];
+        for (final entry in ledger) {
+          if (entry is! Map) continue;
+          final type = (entry['transactionType'] as String? ?? '').toLowerCase();
+          final amount = (entry['amount'] as num?)?.toDouble() ?? 0;
+          if (type == 'credit' || type == 'refund') balance += amount;
+          if (type == 'debit') balance -= amount;
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: _PlayStoreBannerCard(
+            buildInfo: latest,
+            request: request,
+            balance: balance,
+          ),
         );
+      },
+    );
       },
     );
   }
@@ -1572,10 +1165,21 @@ class _PlayStoreUploadBanner extends StatelessWidget {
 class _PlayStoreBannerCard extends StatelessWidget {
   final BuildInfo buildInfo;
   final Map<String, dynamic>? request;
-  const _PlayStoreBannerCard({required this.buildInfo, this.request});
+
+  /// Live ledger-derived wallet balance (gate: must be > ₦1,000).
+  final double balance;
+  const _PlayStoreBannerCard({
+    required this.buildInfo,
+    this.request,
+    this.balance = 0,
+  });
 
   bool get _requested => request != null;
-  String get _packageName => 'com.regent.${buildInfo.appId}';
+  String get _packageName =>
+      (buildInfo.packageName != null && buildInfo.packageName!.trim().isNotEmpty)
+          ? buildInfo.packageName!
+          : 'com.regent.${buildInfo.appId}';
+
 
   @override
   Widget build(BuildContext context) {
@@ -1701,6 +1305,12 @@ class _PlayStoreBannerCard extends StatelessWidget {
   }
 
   List<Widget> _buildCallToAction(BuildContext context) {
+    final eligible = balance > 1000;
+    final balanceText = NumberFormat.currency(
+      locale: 'en_NG',
+      symbol: '₦',
+      decimalDigits: 2,
+    ).format(balance);
     return [
       Text(
         'Your app is built and ready. Let the Regentspace team sign, list and upload it to Google Play on your behalf.',
@@ -1709,6 +1319,18 @@ class _PlayStoreBannerCard extends StatelessWidget {
           fontSize: 11.5,
           height: 1.4,
           color: Colors.white.withValues(alpha: 0.82),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        eligible
+            ? 'Wallet balance $balanceText — eligible for upload request.'
+            : 'Wallet balance $balanceText — fund over ₦1,000 to request an upload.',
+        style: TextStyle(
+          fontFamily: 'DMSans',
+          fontSize: 11,
+          height: 1.35,
+          color: Colors.white.withValues(alpha: 0.78),
         ),
       ),
       const SizedBox(height: 14),
@@ -1726,26 +1348,29 @@ class _PlayStoreBannerCard extends StatelessWidget {
         children: [
           Expanded(
             child: GestureDetector(
-              onTap: () => _openRequestSheet(context),
+              onTap: eligible ? () => _openRequestSheet(context) : null,
               child: Container(
                 height: 46,
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: eligible ? Colors.white : Colors.white.withValues(alpha: 0.35),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.cloud_upload_rounded,
-                        size: 18, color: Color(0xFF6C0090)),
-                    SizedBox(width: 8),
+                        size: 18,
+                        color: eligible ? const Color(0xFF6C0090) : const Color(0xFF6C0090).withValues(alpha: 0.6)),
+                    const SizedBox(width: 8),
                     Text(
-                      'Request Upload',
+                      eligible ? 'Request Upload' : 'Fund wallet to request',
                       style: TextStyle(
                         fontFamily: 'DMSans',
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFF6C0090),
+                        color: eligible
+                            ? const Color(0xFF6C0090)
+                            : const Color(0xFF6C0090).withValues(alpha: 0.6),
                       ),
                     ),
                   ],
@@ -1967,25 +1592,70 @@ class _PlayStoreRequestSheetState extends State<_PlayStoreRequestSheet> {
       setState(() => _error = 'Enter a valid contact email');
       return;
     }
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      setState(() => _error = 'Please sign in again.');
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
     final messenger = ScaffoldMessenger.of(context);
+    final build = widget.build;
+    final downloadUrl = build.downloadUrl != null && build.downloadUrl!.startsWith('http')
+        ? build.downloadUrl!
+        : build.downloadUrl != null
+            ? '$kBuildServerUrl${build.downloadUrl}'
+            : '';
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) throw Exception('not signed in');
+      // Client-side pre-check (server re-verifies authoritatively).
+      final balance = await UserRepository.instance.deriveWalletBalanceFromLedger();
+      if (balance <= 1000) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _error =
+              'Your wallet balance (₦${balance.toStringAsFixed(2)}) must be over ₦1,000. Fund your virtual account and try again.';
+        });
+        return;
+      }
+
+      // Server: verifies ID token + balance, records the request, and
+      // forwards app + account details via Resend to
+      // regentspaceapi@gmail.com. Falls back to the local Firestore
+      // record when the worker isn't configured (keep request durable).
+      String? requestId;
+      double? serverBalance;
+      if (OtpService.isConfigured) {
+        final result = await OtpService.instance.requestPlayStoreUpload(
+          appName: build.appName,
+          appId: build.appId,
+          packageName: widget.packageName,
+          buildId: build.buildId,
+          downloadUrl: downloadUrl,
+          contactEmail: email,
+          releaseNotes: _notes.text.trim(),
+          hasDeveloperAccount: _hasDeveloperAccount,
+          version: build.version ?? '1.0.0',
+        );
+        requestId = result['requestId'] as String?;
+        serverBalance = (result['balance'] as num?)?.toDouble();
+      }
+
       await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-        'playstoreRequests.${widget.build.appId}': {
-          'appId': widget.build.appId,
-          'appName': widget.build.appName,
+        'playstoreRequests.${build.appId}': {
+          'appId': build.appId,
+          'appName': build.appName,
           'packageName': widget.packageName,
-          'buildId': widget.build.buildId,
-          'downloadUrl': widget.build.downloadUrl,
+          'buildId': build.buildId,
+          'downloadUrl': downloadUrl,
           'contactEmail': email,
           'releaseNotes': _notes.text.trim(),
           'hasDeveloperAccount': _hasDeveloperAccount,
           'status': 'pending',
+          'balance': serverBalance ?? balance,
+          'emailRequestId': ?requestId,
           'requestedAt': FieldValue.serverTimestamp(),
         },
       }, SetOptions(merge: true));
@@ -1994,10 +1664,16 @@ class _PlayStoreRequestSheetState extends State<_PlayStoreRequestSheet> {
       messenger.showSnackBar(
         SnackBar(
           content:
-              Text('Play Store upload requested for ${widget.build.appName}'),
+              Text('Play Store upload requested for ${build.appName} — we\'ll email you updates.'),
           backgroundColor: const Color(0xFF00875A),
         ),
       );
+    } on OtpException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() {

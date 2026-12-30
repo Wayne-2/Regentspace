@@ -160,6 +160,7 @@ class Regentcanva extends StatefulWidget {
 
 class _RegentcanvaState extends State<Regentcanva> {
   bool _isEditMode = false;
+  bool _startingBuild = false;
   String? _selectedElementId;
 
   // Editable state
@@ -1186,22 +1187,45 @@ class _RegentcanvaState extends State<Regentcanva> {
   }
 
   Future<void> _startBuild() async {
+    if (_startingBuild) return;
+    _startingBuild = true;
     final json = _generateBuildJson();
     final appName = json['app']['name'] ?? 'App';
 
-    // Show pending snackbar immediately
-    ScaffoldMessenger.of(context).showSnackBar(
+    // Persistent "starting" snackbar: stays up (with spinner) until the
+    // build server accepts the request — no idle gap between tap and the
+    // success/error message. Closed explicitly on both paths below;
+    // submitBuild itself is timeout-bounded so this can't hang forever.
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    final pending = messenger.showSnackBar(
       const SnackBar(
-        content: Text('Pending build request...'),
+        content: Row(
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Starting build…',
+                style: TextStyle(fontFamily: 'DMSans', fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
         backgroundColor: Color(0xFF6C0090),
-        duration: Duration(seconds: 2),
+        duration: Duration(hours: 1),
       ),
     );
 
     try {
       await BuildTracker.instance.submitBuild(json);
+      pending.close();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(
           content: Text('Building $appName... You\'ll be notified when ready.'),
           backgroundColor: const Color(0xFF00875A),
@@ -1211,13 +1235,16 @@ class _RegentcanvaState extends State<Regentcanva> {
       // Switch to dashboard tab
       currentTabNotifier.value = 0;
     } catch (e) {
+      pending.close();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(
           content: Text('Build failed to start: $e'),
           backgroundColor: const Color(0xFFC62828),
         ),
       );
+    } finally {
+      _startingBuild = false;
     }
   }
 

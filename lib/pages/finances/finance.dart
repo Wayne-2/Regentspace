@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -5,11 +7,12 @@ import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
 import '../../theme/app_theme.dart';
 import '../../components/loadingpopup.dart';
-import '../../components/recent_activities.dart';
+import '../../components/creator_activity_feed.dart';
 import '../../service/app_notifications.dart';
 import '../../service/monnify_service.dart';
 import '../../service/monnify_error.dart';
 import '../../components/monnify_error_sheet.dart';
+import '../../components/recover_account_dialog.dart';
 import '../../service/user_repository.dart';
 import 'managerates.dart';
 import 'monitor_interest.dart';
@@ -25,9 +28,40 @@ class Finances extends StatefulWidget {
 }
 
 class _FinancesState extends State<Finances> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(MonnifyService.instance.ensureDisplayName().catchError((_) => null));
+  }
+
   String _fmtBalance(num? v) {
     if (v == null) return '₦0.00';
     return NumberFormat.currency(locale: 'en_NG', symbol: '₦', decimalDigits: 2).format(v);
+  }
+
+  /// Pull-to-refresh: force server fetches so the streamed balance,
+  /// summary, and recent activity reflect the latest webhook totals.
+  Future<void> _onRefresh() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final userSnap = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .get(const GetOptions(source: Source.server));
+      final primary = userSnap.data()?['primaryVirtualAccount'] as Map<String, dynamic>?;
+      final ref = (primary?['accountReference'] as String?)?.trim();
+      if (ref != null && ref.isNotEmpty) {
+        await MonnifyService.instance.getReservedAccountBalance(ref);
+      }
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (!mounted) return;
+      messenger.showSnackBar(const SnackBar(content: Text('Balance refreshed'), backgroundColor: Color(0xFF740690), duration: Duration(seconds: 1)));
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Refresh failed: $e'), backgroundColor: Color(0xFF740690)));
+    }
   }
 
   void _openWithdrawSheet(double balance) {
@@ -159,7 +193,7 @@ class _FinancesState extends State<Finances> {
       );
       final acct = (doc['primaryAccountNumber'] ?? doc['accounts']?[0]?['accountNumber'] ?? bankCode).toString();
       final bank = (doc['primaryBankName'] ?? bankCode).toString();
-      await AppNotifications.virtualAccountCreated(bankName: bank, accountNumber: acct);
+      // (Notification is fired centrally by MonnifyService on persist.)
       if (!mounted) return;
       navigator.pop();
       messenger.showSnackBar(
@@ -184,7 +218,10 @@ class _FinancesState extends State<Finances> {
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
-        child: SingleChildScrollView(
+        child: RefreshIndicator(
+          onRefresh: _onRefresh,
+          color: AppColors.primary,
+          child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -278,6 +315,11 @@ class _FinancesState extends State<Finances> {
                             icon: const Icon(Icons.add_rounded, size: 18),
                             label: const Text('Create virtual account'),
                           ),
+                          const SizedBox(height: 8),
+                          TextButton(
+                            onPressed: () => showRecoverAccountDialog(context),
+                            child: const Text('Already created? Recover it'),
+                          ),
                         ],
                       ),
                     );
@@ -289,7 +331,11 @@ class _FinancesState extends State<Finances> {
                         : FirebaseFirestore.instance.collection('monnify_reserved_accounts').doc(acctRef).snapshots(),
                     builder: (context, acctSnap) {
                       final acctData = acctSnap.data?.data();
-                      final balance = (acctData?['totalReceived'] as num?) ?? (primary?['balance'] as num?) ?? 0;
+                      final received = (acctData?['totalReceived'] as num?)?.toDouble();
+                      final withdrawn = (acctData?['totalWithdrawn'] as num?)?.toDouble() ?? 0;
+                      final balance = received != null
+                          ? (received - withdrawn < 0 ? 0.0 : received - withdrawn)
+                          : (primary?['balance'] as num?) ?? 0;
                       final displayBalance = _fmtBalance(balance);
                       final last4 = acctNo.length >= 4 ? acctNo.substring(acctNo.length - 4) : acctNo;
 
@@ -460,11 +506,12 @@ class _FinancesState extends State<Finances> {
               const SizedBox(height: 8),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 16),
-                child: RecentActivities(limit: 5),
+                child: CreatorActivityFeed(limit: 5),
               ),
               const SizedBox(height: 20),
             ],
           ),
+        ),
         ),
       ),
     );

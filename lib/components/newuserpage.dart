@@ -26,7 +26,10 @@ String _initials(String name) {
 class NewUsersPage extends StatefulWidget {
   final String? uid;
 
-  const NewUsersPage({super.key, this.uid});
+  /// Pre-select this generated app (e.g. tapped from the dashboard rail).
+  final String? initialAppId;
+
+  const NewUsersPage({super.key, this.uid, this.initialAppId});
 
   @override
   State<NewUsersPage> createState() => _NewUsersPageState();
@@ -37,6 +40,12 @@ class _NewUsersPageState extends State<NewUsersPage> {
   String _query = '';
   String? _selectedAppId;
   int _retryCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedAppId = widget.initialAppId;
+  }
 
   @override
   void dispose() {

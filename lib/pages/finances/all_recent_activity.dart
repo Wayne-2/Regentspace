@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
-import '../../components/recent_activities.dart';
+import '../../components/creator_activity_feed.dart';
 
 class AllRecentActivityPage extends StatelessWidget {
   const AllRecentActivityPage({super.key});
@@ -22,7 +22,7 @@ class AllRecentActivityPage extends StatelessWidget {
       ),
       body: const SingleChildScrollView(
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: RecentActivities(limit: 100),
+        child: CreatorActivityFeed(limit: 100),
       ),
     );
   }

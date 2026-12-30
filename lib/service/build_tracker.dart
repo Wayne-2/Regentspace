@@ -170,11 +170,15 @@ class BuildTracker {
     final appId = buildJson['app']['id'] ?? 'default';
     final uid = FirebaseAuth.instance.currentUser?.uid;
 
-    final response = await http.post(
-      Uri.parse('$kBuildServerUrl/build'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(buildJson),
-    );
+    // Bounded so the persistent "Starting build…" snackbar in the Canva
+    // always resolves (success or the error path) within 30s.
+    final response = await http
+        .post(
+          Uri.parse('$kBuildServerUrl/build'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(buildJson),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode != 200) {
       throw Exception('Build server error: ${response.statusCode}');
@@ -183,10 +187,13 @@ class BuildTracker {
     final data = jsonDecode(response.body);
     final buildId = data['buildId'] as String;
 
-    // Write app metadata to builder Firestore so dashboard can query it
+    // Write app metadata to builder Firestore so the dashboard (and the
+    // matching generated app, which self-registers the same doc) find it.
     if (uid != null) {
       try {
         final builderDb = await BuilderFirestore.instance;
+        final appMeta = buildJson['app'] as Map?;
+        final themeMeta = buildJson['theme'] as Map?;
         await builderDb
             .collection('apps')
             .doc('regentspace-builder')
@@ -195,8 +202,13 @@ class BuildTracker {
             .set({
           'createdBy': uid,
           'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
           'appName': appName,
           'appId': appId,
+          'packageName': appMeta?['packageName'] ?? '',
+          'version': appMeta?['version'] ?? '1.0.0',
+          'primaryColorHex': themeMeta?['primaryColor'] ?? '',
+          'accentColorHex': themeMeta?['accentColor'] ?? '',
         }, SetOptions(merge: true));
       } catch (e) {
         debugPrint('[BuildTracker] Builder Firestore write failed: $e');
@@ -358,6 +370,7 @@ class BuildTracker {
       await PushNotificationService.instance.showBuildNotification(
         appName: build.appName,
         buildId: build.buildId,
+        completedAt: build.createdAt,
       );
     } catch (_) {}
   }

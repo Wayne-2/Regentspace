@@ -83,8 +83,8 @@ class BuildGenerator {
     // Copy theme files from template
     _copyDirectory('$templateDir/lib/theme', '$outputDir/lib/theme');
 
-    // Copy VTPass screens from template
-    _copyVtpassScreens('$outputDir/lib/screens');
+    // Copy VTU screens from template
+    _copyVtuScreens('$outputDir/lib/screens');
 
     // Copy fonts from template
     _copyDirectory('$templateDir/assets/fonts', '$outputDir/assets/fonts');
@@ -135,7 +135,7 @@ class BuildGenerator {
   }
 
   /// Copy shared screen templates that are not generated from the canva JSON.
-  void _copyVtpassScreens(String screensDir) {
+  void _copyVtuScreens(String screensDir) {
     final commonScreens = [
       'airtime_screen.dart',
       'data_screen.dart',
@@ -237,7 +237,7 @@ class BuildGenerator {
       ..writeln('import \'config/build_config.dart\';')
       ..writeln('import \'service/app_tenant.dart\';')
       ..writeln('import \'service/monnify_config.dart\';')
-      ..writeln('import \'service/vtpass_config.dart\';')
+      ..writeln('import \'service/datastation_config.dart\';')
       ..writeln('import \'service/notification_store.dart\';')
       ..writeln('import \'service/app_notifications.dart\';')
       ..writeln();
@@ -268,7 +268,7 @@ class BuildGenerator {
       ..writeln()
       ..writeln('  await Future.wait([')
       ..writeln('    MonnifyConfig.loadFromFirestore(),')
-      ..writeln('    VtpassConfig.loadFromFirestore(),')
+      ..writeln('    DataStationConfig.loadFromFirestore(),')
       ..writeln('  ]);')
       ..writeln()
       ..writeln('  AppNotifications.setAppName(config.appName);')
@@ -511,12 +511,12 @@ class BuildGenerator {
       return;
     }
     if (type == 'login') {
-      _copyVtpassScreens(dir); // ensure dir exists
+      _copyVtuScreens(dir); // ensure dir exists
       File('$dir/$fileName').writeAsStringSync(_loginScreenDart);
       return;
     }
     if (type == 'signup') {
-      _copyVtpassScreens(dir); // ensure dir exists
+      _copyVtuScreens(dir); // ensure dir exists
       File('$dir/$fileName').writeAsStringSync(_signupScreenDart);
       return;
     }
@@ -525,7 +525,7 @@ class BuildGenerator {
       ..writeln('import \'package:flutter/material.dart\';')
       ..writeln('import \'../config/build_config.dart\';');
 
-    // Add VTPass screen imports for home screen
+    // Add VTU screen imports for home screen
     if (type == 'home') {
       buffer
         ..writeln('import \'airtime_screen.dart\';')
@@ -557,7 +557,7 @@ class BuildGenerator {
       buffer
         ..writeln('import \'../service/auth_service.dart\';')
         ..writeln('import \'../service/user_repository.dart\';')
-        ..writeln('import \'../service/vtpass_service.dart\';')
+        ..writeln('import \'../service/datastation_service.dart\';')
         ..writeln('import \'package:cloud_firestore/cloud_firestore.dart\';');
     }
 
@@ -1086,7 +1086,7 @@ class BuildGenerator {
                   style: TextStyle(fontFamily: 'DMSans', fontSize: 14, fontWeight: FontWeight.w600, color: config.getElementColor('finance_transactions_title', fallback: const Color(0xFF444444)))),
                 const SizedBox(height: 10),
                 StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  stream: VtpassService.instance.watchTransactions(uid: AuthService().currentUser?.uid, limit: 10),
+                  stream: DataStationService.instance.watchTransactions(uid: AuthService().currentUser?.uid, limit: 10),
                   builder: (context, txSnap) {
                     final docs = txSnap.data?.docs ?? [];
                     if (docs.isEmpty) {

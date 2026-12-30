@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../config/build_config.dart';
-import '../service/vtpass_config.dart';
-import '../service/vtpass_service.dart';
+import '../service/datastation_config.dart';
+import '../service/datastation_service.dart';
 import '../service/app_notifications.dart';
 
 class DataScreen extends StatefulWidget {
@@ -34,7 +34,7 @@ class _DataScreenState extends State<DataScreen> {
   }
 
   Future<void> _loadDefaultPhone() async {
-    final phone = await VtpassService.instance.getDefaultPhone();
+    final phone = await DataStationService.instance.getDefaultPhone();
     if (mounted && phone.isNotEmpty) {
       setState(() {
         _phoneController.text = phone;
@@ -59,7 +59,7 @@ class _DataScreenState extends State<DataScreen> {
       _selectedPlan = null;
     });
     try {
-      final plans = await VtpassService.instance.getVariationCodes(_selectedNetwork!);
+      final plans = await DataStationService.instance.getVariationCodes(_selectedNetwork!);
       if (mounted) setState(() => _plans = plans);
     } catch (e) {
       if (mounted) {
@@ -93,12 +93,12 @@ class _DataScreenState extends State<DataScreen> {
       return;
     }
 
-    if (!VtpassConfig.isConfigured) {
-      await VtpassConfig.ensureConfigured();
-      if (!VtpassConfig.isConfigured) {
+    if (!DataStationConfig.isConfigured) {
+      await DataStationConfig.ensureConfigured();
+      if (!DataStationConfig.isConfigured) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('VTPass not configured.')),
+            const SnackBar(content: Text('DataStation not configured.')),
           );
         }
         return;
@@ -107,16 +107,12 @@ class _DataScreenState extends State<DataScreen> {
 
     setState(() => _loading = true);
     try {
-      final res = await VtpassService.instance.buyData(
-        serviceID: _selectedNetwork!,
-        variationCode: _selectedPlan!,
+      final res = await DataStationService.instance.buyData(
+        planId: _selectedPlan!,
         phone: phone,
+        serviceID: _selectedNetwork!,
       );
-      final content = res['content'];
-      final transactions = (content is Map<String, dynamic>)
-          ? (content['transactions'] as Map<String, dynamic>? ?? {})
-          : <String, dynamic>{};
-      final status = transactions['status'] ?? 'unknown';
+      final status = res['status']?.toString() ?? 'unknown';
       if (mounted) {
         await AppNotifications.dataPurchased(
           network: _selectedNetwork!.replaceAll('-data', ''),

@@ -1,10 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../theme/app_theme.dart';
 import '../service/user_repository.dart';
-import 'timeconverter.dart';
+import 'creator_activity_feed.dart';
 
 DateTime? _toDate(dynamic value) {
   if (value is Timestamp) return value.toDate();
@@ -57,7 +56,7 @@ class RecentActivities extends StatelessWidget {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: visible.length,
-          itemBuilder: (_, index) => _buildActivityTile(visible[index]),
+          itemBuilder: (_, index) => ActivityTile(item: visible[index]),
         );
       },
     );
@@ -159,102 +158,6 @@ class RecentActivities extends StatelessWidget {
     );
   }
 
-  Widget _buildActivityTile(Map<String, dynamic> item) {
-    final amount = (item['amount'] as num?) ?? 0;
-    final type = (item['transactionType'] as String? ?? '').toLowerCase();
-    final isCredit = type == 'credit' || type == 'refund';
-    final isDebit = type == 'debit';
-    final sign = isCredit ? '+' : (isDebit ? '-' : '');
-    final amountStr =
-        '$sign${NumberFormat.currency(locale: 'en_NG', symbol: '₦', decimalDigits: 2).format(amount)}';
-    final title = (item['transactionTypeDisplay'] ??
-            item['serviceID'] ??
-            item['type'] ??
-            'Transaction')
-        .toString();
-    final date = _toDate(item['recordedAt'] ?? item['createdAt']);
-    final timeStr = date != null ? formatTime(date.toIso8601String()) : '';
-    final statusLabel =
-        isCredit ? 'Credit' : (isDebit ? 'Debit' : 'Successful');
-    final statusColor = isCredit
-        ? AppColors.success
-        : (isDebit ? AppColors.error : AppColors.textTertiary);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: AppColors.primarySoft,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.primaryLight, width: 1),
-            ),
-            child: Center(
-              child: Icon(
-                getServiceIcon(title),
-                size: 18,
-                color: AppColors.primary,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        title,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.body(color: AppColors.textPrimary),
-                      ),
-                    ),
-                    Text(
-                      amountStr,
-                      style: AppTextStyles.titleSmall(
-                        color: isCredit
-                            ? AppColors.success
-                            : AppColors.textPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        statusLabel,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.caption(color: statusColor),
-                      ),
-                    ),
-                    Text(
-                      timeStr,
-                      style: AppTextStyles.caption(color: AppColors.textHint),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 IconData getServiceIcon(String service) {

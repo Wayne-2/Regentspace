@@ -6,7 +6,6 @@ import '../service/auth_service.dart';
 import '../service/otp_service.dart';
 import '../service/monnify_service.dart';
 import '../service/monnify_error.dart';
-import '../service/app_notifications.dart';
 import 'login.dart';
 import '../service/user_repository.dart';
 
@@ -285,16 +284,13 @@ class _VerificationpageState extends State<Verificationpage> {
       final data = snap.data() ?? {};
       var name = (data['username'] ?? user.displayName ?? user.email?.split('@').first ?? 'User').toString().trim();
       if (name.isEmpty) name = 'User';
-      final doc = await MonnifyService.instance.createReservedAccount(
+      await MonnifyService.instance.createReservedAccount(
         accountName: name,
         customerEmail: user.email ?? widget.email,
         customerName: name,
         getAllAvailableBanks: true,
       );
-      await AppNotifications.virtualAccountCreated(
-        bankName: (doc['primaryBankName'] ?? 'Monnify').toString(),
-        accountNumber: (doc['primaryAccountNumber'] ?? '').toString(),
-      );
+      // (Notification fired centrally by MonnifyService on persist.)
     } catch (e) {
       debugPrint('Deferred virtual account creation failed:\n${monnifySupportReportFor(e)}');
     }

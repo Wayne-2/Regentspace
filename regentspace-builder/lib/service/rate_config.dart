@@ -10,7 +10,7 @@ class RateConfig {
   static RateConfig get instance => _instance ??= RateConfig._();
   RateConfig._();
 
-  // ── Airtime commission (% of VTPass price, added on top) ──
+  // ── Airtime commission (% of provider price, added on top) ──
   Map<String, double> airtimeRates = {
     'MTN': 3.5,
     'GLO': 3.0,
@@ -18,7 +18,7 @@ class RateConfig {
     '9mobile': 3.0,
   };
 
-  // ── Data profit margin (₦ per GB, added on top of VTPass price) ──
+  // ── Data profit margin (₦ per GB, added on top of provider price) ──
   Map<String, Map<String, double>> dataRates = {
     'MTN': {'SME': 280, 'Gifting': 260, 'Corporate': 250},
     'GLO': {'SME': 270, 'Gifting': 250, 'Corporate': 240},
@@ -26,14 +26,14 @@ class RateConfig {
     '9mobile': {'SME': 300, 'Gifting': 280, 'Corporate': 270},
   };
 
-  // ── Cable TV commission (% of VTPass price, added on top) ──
+  // ── Cable TV commission (% of provider price, added on top) ──
   Map<String, double> cableTvRates = {
     'DSTV': 2.5,
     'GOTV': 2.0,
     'Startimes': 1.5,
   };
 
-  // ── Electricity processing fee (% of VTPass price, added on top) ──
+  // ── Electricity processing fee (% of provider price, added on top) ──
   Map<String, double> electricityRates = {
     'IKEDC': 1.0,
     'EKEDC': 1.0,
@@ -124,36 +124,36 @@ class RateConfig {
   // ─── Price calculation helpers ───
 
   /// Calculate the user-facing price for airtime.
-  /// [vtpassPrice] is the amount the user wants to buy (sent to VTPass).
-  /// Returns vtpassPrice + commission.
-  double airtimeUserPrice(String network, double vtpassPrice) {
+  /// [providerPrice] is the amount the user wants to buy (sent to provider).
+  /// Returns providerPrice + commission.
+  double airtimeUserPrice(String network, double providerPrice) {
     final rate = airtimeRates[_normalizeNetwork(network)] ?? 0;
-    return vtpassPrice * (1 + rate / 100);
+    return providerPrice * (1 + rate / 100);
   }
 
   /// Calculate the user-facing price for a data plan.
-  /// [vtpassPrice] is the plan's variation_amount from VTPass.
-  /// Returns vtpassPrice + margin.
-  double dataUserPrice(String network, String type, double vtpassPrice) {
+  /// [providerPrice] is the plan's variation_amount from provider.
+  /// Returns providerPrice + margin.
+  double dataUserPrice(String network, String type, double providerPrice) {
     final key = _normalizeNetwork(network);
     final margin = dataRates[key]?[type] ?? 0;
-    return vtpassPrice + margin;
+    return providerPrice + margin;
   }
 
   /// Calculate the user-facing price for cable TV.
-  /// [vtpassPrice] is the plan's variation_amount from VTPass.
-  /// Returns vtpassPrice + commission.
-  double cableTvUserPrice(String provider, double vtpassPrice) {
+  /// [providerPrice] is the plan's variation_amount from provider.
+  /// Returns providerPrice + commission.
+  double cableTvUserPrice(String provider, double providerPrice) {
     final rate = cableTvRates[_normalizeCableProvider(provider)] ?? 0;
-    return vtpassPrice * (1 + rate / 100);
+    return providerPrice * (1 + rate / 100);
   }
 
   /// Calculate the user-facing price for electricity.
-  /// [vtpassPrice] is the amount entered by the user.
-  /// Returns vtpassPrice + processing fee.
-  double electricityUserPrice(String disco, double vtpassPrice) {
+  /// [providerPrice] is the amount entered by the user.
+  /// Returns providerPrice + processing fee.
+  double electricityUserPrice(String disco, double providerPrice) {
     final rate = electricityRates[_normalizeDisco(disco)] ?? 0;
-    return vtpassPrice * (1 + rate / 100);
+    return providerPrice * (1 + rate / 100);
   }
 
   /// Check if a service is enabled.
@@ -164,7 +164,7 @@ class RateConfig {
 
   // ─── Network name normalization ───
 
-  /// Maps VTPass serviceIDs / screen IDs to rate map keys.
+  /// Maps provider serviceIDs / screen IDs to rate map keys.
   static const _networkMap = {
     'mtn': 'MTN', 'mtn-data': 'MTN',
     'airtel': 'Airtel', 'airtel-data': 'Airtel',
