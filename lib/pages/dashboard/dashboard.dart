@@ -9,7 +9,6 @@ import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../theme/app_theme.dart';
-import '../../components/app_logo.dart';
 import '../../service/user_repository.dart';
 import '../../auth_page/verificationpage.dart';
 import '../../service/auth_service.dart';
@@ -485,7 +484,12 @@ class _DashboardState extends State<Dashboard> {
                           top: -18,
                           child: Transform.rotate(
                             angle: 20 * 3.14159265359 / 180,
-                            child: const AppLogo(size: 152, animate: false),
+                            child: Image.asset(
+                              'assets/logo.png',
+                              width: 140,
+                              height: 140,
+                              fit: BoxFit.contain,
+                            ),
                           ),
                         ),
                       ],
