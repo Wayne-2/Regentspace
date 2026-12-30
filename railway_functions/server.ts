@@ -167,15 +167,13 @@ const routes: Record<string, (b: any, req: Request, uid: string) => Promise<unkn
       customerName: b.customerName || "",
     }),
 
-  // Moves money. Auth: x-admin-key matching FUNCTIONS_ADMIN_KEY (server
-  // operators), OR a valid Firebase ID token (app withdrawals — the app
-  // never ships the admin key). Disabled when neither is present/valid.
-  monnifyDisburse: async (b, req, uid) => {
+  // Moves money: requires x-admin-key matching FUNCTIONS_ADMIN_KEY; disabled when unset.
+  // App logins are not enough: nothing here checks the caller's wallet balance.
+  monnifyDisburse: (b, req) => {
     const key = trim(env.FUNCTIONS_ADMIN_KEY);
     const got = req.headers.get("x-admin-key") ?? "";
-    const adminOk = !!key && got.length === key.length && timingSafeEqual(Buffer.from(got), Buffer.from(key));
-    if (!adminOk && !uid) throw new HttpError(401, "unauthorized");
-    if (!adminOk) log("disburse_via_firebase_auth", { uid });
+    if (!key || got.length !== key.length || !timingSafeEqual(Buffer.from(got), Buffer.from(key)))
+      throw new HttpError(401, "unauthorized");
     return monnify("POST", "/api/v2/disbursements/single", {
       amount: b.amount,
       reference: b.reference || `REGENT_DISB_${Date.now()}`,
@@ -343,32 +341,25 @@ async function webhook(req: Request) {
     // Dual verification (scheme still unconfirmed live — accept either):
     //  1) HMAC-SHA512 hex over the RAW body, header `monnify-signature`
     //  2) HMAC-SHA256 base64 over re-serialized JSON (main-app legacy)
-    // Verify-if-present: no signature header → log + proceed (Monnify
-    // may not send one in all regions); a present-but-wrong signature
-    // is rejected. On mismatch we return 200 `signature_invalid` to
-    // stop Monnify retry storms, matching prior behaviour.
+    // A valid signature is required: an accepted event credits a wallet.
     const sig512 = req.headers.get("monnify-signature") ?? "";
     const sig256 =
       req.headers.get("x-monnify-signature") ?? req.headers.get("monnify-hash") ?? "";
     let verified = false;
-    let anyPresent = false;
     if (sig512) {
-      anyPresent = true;
       const expected = createHmac("sha512", key).update(raw).digest("hex");
       if (sig512.length === expected.length && timingSafeEqual(Buffer.from(sig512), Buffer.from(expected))) verified = true;
     }
     if (!verified && sig256) {
-      anyPresent = true;
       let parsed: any = {};
       try { parsed = JSON.parse(raw || "{}"); } catch {}
       const expected256 = createHmac("sha256", key).update(JSON.stringify(parsed)).digest("base64");
       if (sig256.length === expected256.length && timingSafeEqual(Buffer.from(sig256), Buffer.from(expected256))) verified = true;
     }
-    if (anyPresent && !verified) {
+    if (!verified) {
       log("webhook_signature_invalid");
-      return json({ error: "signature_invalid" }, 200);
+      return json({ error: "signature_invalid" }, 401);
     }
-    if (!anyPresent) log("webhook_unverified_no_signature");
   }
   const event = JSON.parse(raw || "{}");
   const data = event.eventData || event;
@@ -391,18 +382,7 @@ const server = Bun.serve({
       if (name === "monnifyWebhook") return await webhook(req);
       const fn = routes[name];
       if (!fn) return json({ error: "not_found" }, 404);
-      // Disburse: admin key wins; otherwise fall back to Firebase auth so
-      // app withdrawals work without shipping the admin key in the APK.
-      let uid = "";
-      if (name === "monnifyDisburse") {
-        const key = trim(env.FUNCTIONS_ADMIN_KEY);
-        const got = req.headers.get("x-admin-key") ?? "";
-        if (!(key && got.length === key.length && timingSafeEqual(Buffer.from(got), Buffer.from(key)))) {
-          uid = await firebaseUid(req);
-        }
-      } else {
-        uid = await firebaseUid(req);
-      }
+      const uid = name === "monnifyDisburse" ? "" : await firebaseUid(req); // disburse uses the admin key instead
       const body = req.method === "POST" ? unwrap(await req.json().catch(() => ({}))) : {};
       return json(await fn(body, req, uid));
     } catch (e) {
