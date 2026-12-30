@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../config/build_config.dart';
-import '../service/vtpass_config.dart';
-import '../service/vtpass_service.dart';
+import '../service/datastation_config.dart';
+import '../service/datastation_service.dart';
 import '../service/app_notifications.dart';
 
 class AirtimeScreen extends StatefulWidget {
@@ -32,7 +32,7 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
   }
 
   Future<void> _loadDefaultPhone() async {
-    final phone = await VtpassService.instance.getDefaultPhone();
+    final phone = await DataStationService.instance.getDefaultPhone();
     if (mounted && phone.isNotEmpty) {
       setState(() {
         _phoneController.text = phone;
@@ -72,12 +72,12 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
       return;
     }
 
-    if (!VtpassConfig.isConfigured) {
-      await VtpassConfig.ensureConfigured();
-      if (!VtpassConfig.isConfigured) {
+    if (!DataStationConfig.isConfigured) {
+      await DataStationConfig.ensureConfigured();
+      if (!DataStationConfig.isConfigured) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('VTPass not configured. Check Firestore config/vtpass.')),
+            const SnackBar(content: Text('DataStation not configured. Check Firestore config/datastation.')),
           );
         }
         return;
@@ -86,16 +86,13 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
 
     setState(() => _loading = true);
     try {
-      final res = await VtpassService.instance.buyAirtime(
-        serviceID: _selectedNetwork!,
-        amount: amount,
+      final res = await DataStationService.instance.buyAirtime(
+        networkId: _selectedNetwork!,
+        amountNaira: amount.round(),
         phone: phone,
+        serviceID: _selectedNetwork!,
       );
-      final content = res['content'];
-      final transactions = (content is Map<String, dynamic>)
-          ? (content['transactions'] as Map<String, dynamic>? ?? {})
-          : <String, dynamic>{};
-      final status = transactions['status'] ?? 'unknown';
+      final status = res['status']?.toString() ?? 'unknown';
       if (mounted) {
         await AppNotifications.airtimePurchased(
           network: _selectedNetwork!,

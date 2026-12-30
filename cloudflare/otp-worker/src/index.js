@@ -1,11 +1,19 @@
 // RegentSpace OTP Worker — email one-time codes for signup verification
-// and forgot-password reset.
+// and forgot-password reset, plus Play Store upload request forwarding.
 //
 //   POST /otp/send           { email, purpose: "verify" | "reset" }
 //   POST /otp/verify         { email, purpose, code, uid? }
 //                              verify → { ok } (+ marks users/{uid} verified)
 //                              reset  → { ok, resetToken }
 //   POST /otp/reset-password { email, resetToken, newPassword }
+//   POST /playstore/request  { appName, appId, packageName, buildId,
+//                              downloadUrl, contactEmail, releaseNotes,
+//                              hasDeveloperAccount }
+//                              Requires Firebase ID token (Authorization:
+//                              Bearer …). Verifies wallet balance > ₦1000
+//                              server-side, records the request in
+//                              Firestore, then forwards details via Resend
+//                              to regentspaceapi@gmail.com.
 //   GET  /health
 //
 // Codes are 6 digits, SHA-256 hashed (with OTP_PEPPER) and stored in
@@ -23,6 +31,8 @@ const CODE_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 30 * 1000;
 const MAX_ATTEMPTS = 5;
 const RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
+const PLAYSTORE_MIN_BALANCE_NAIRA = 1000;
+const PLAYSTORE_RECIPIENT = 'regentspaceapi@gmail.com';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -164,6 +174,35 @@ function fieldInt(fields, name) {
   const v = fields?.[name]?.integerValue;
   return v === undefined ? null : Number(v);
 }
+function fieldNum(fields, name) {
+  const v = fields?.[name];
+  if (!v) return null;
+  if (v.doubleValue !== undefined) return Number(v.doubleValue);
+  if (v.integerValue !== undefined) return Number(v.integerValue);
+  return null;
+}
+function fieldBool(fields, name) {
+  return fields?.[name]?.booleanValue ?? null;
+}
+function fieldArray(fields, name) {
+  const arr = fields?.[name]?.arrayValue?.values;
+  return Array.isArray(arr) ? arr : [];
+}
+function fieldValueToJs(v) {
+  if (!v || typeof v !== 'object') return null;
+  if (v.stringValue !== undefined) return v.stringValue;
+  if (v.integerValue !== undefined) return Number(v.integerValue);
+  if (v.doubleValue !== undefined) return Number(v.doubleValue);
+  if (v.booleanValue !== undefined) return v.booleanValue;
+  if (v.arrayValue?.values) return v.arrayValue.values.map(fieldValueToJs);
+  if (v.mapValue?.fields) {
+    const out = {};
+    for (const [k, fv2] of Object.entries(v.mapValue.fields)) out[k] = fieldValueToJs(fv2);
+    return out;
+  }
+  if (v.timestampValue !== undefined) return v.timestampValue;
+  return null;
+}
 
 async function fsGet(token, env, path) {
   const res = await fetch(docUrl(env, path), {
@@ -261,6 +300,99 @@ async function sendOtpEmail(env, to, purpose, code) {
     }),
   });
   if (!res.ok) throw new Error(`Resend send failed: ${res.status} ${await res.text()}`);
+}
+
+async function sendResendEmail(env, { to, subject, text, replyTo }) {
+  const payload = {
+    from: env.OTP_FROM_EMAIL || 'RegentSpace <noreply@resend.dev>',
+    to: Array.isArray(to) ? to : [to],
+    subject,
+    text,
+  };
+  if (replyTo) payload.reply_to = replyTo;
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Resend send failed: ${res.status} ${await res.text()}`);
+  return res.json().catch(() => ({}));
+}
+
+// ── Firebase ID-token verification (JWKS, RS256) ───────────────────────────
+
+let cachedJwks = null;
+let cachedJwksExp = 0;
+
+async function getGoogleJwks() {
+  if (cachedJwks && Date.now() < cachedJwksExp) return cachedJwks;
+  const res = await fetch(
+    'https://www.googleapis.com/service_accounts/v1/jwk/' +
+      encodeURIComponent('securetoken@system.gserviceaccount.com'),
+  );
+  if (!res.ok) throw new Error('Could not load Firebase signing keys');
+  const data = await res.json();
+  cachedJwks = Array.isArray(data.keys) ? data.keys : [];
+  const match = /max-age=(\d+)/i.exec(res.headers.get('cache-control') ?? '');
+  const maxAge = match ? Number(match[1]) : 3600;
+  cachedJwksExp = Date.now() + Math.max(maxAge, 60) * 1000;
+  return cachedJwks;
+}
+
+function b64UrlToBytes(value) {
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+  const binary = atob(padded);
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+function b64UrlToJson(value) {
+  return JSON.parse(new TextDecoder().decode(b64UrlToBytes(value)));
+}
+
+async function verifyFirebaseIdToken(env, request) {
+  const authorization = request.headers.get('authorization') || '';
+  if (!authorization.startsWith('Bearer ')) throw new Error('Unauthenticated');
+  const token = authorization.slice('Bearer '.length).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('Invalid authentication token');
+  const header = b64UrlToJson(parts[0]);
+  const payload = b64UrlToJson(parts[1]);
+  const projectId = env.FIREBASE_PROJECT_ID || 'regentsspace';
+  const now = Math.floor(Date.now() / 1000);
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string') {
+    throw new Error('Invalid authentication token');
+  }
+  if (
+    payload.iss !== `https://securetoken.google.com/${projectId}` ||
+    payload.aud !== projectId ||
+    !payload.sub ||
+    !payload.exp ||
+    payload.exp <= now ||
+    payload.iat > now + 300
+  ) {
+    throw new Error('Invalid authentication token');
+  }
+  const keys = await getGoogleJwks();
+  const jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
+  if (!jwk) throw new Error('Invalid authentication token');
+  const cryptoKey = await crypto.subtle.importKey(
+    'jwk',
+    { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: 'RS256', use: 'sig' },
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+  const valid = await crypto.subtle.verify(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    b64UrlToBytes(parts[2]),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  if (!valid) throw new Error('Invalid authentication token');
+  return String(payload.sub);
 }
 
 // ── OTP core ───────────────────────────────────────────────────────────────
@@ -388,6 +520,170 @@ async function handleResetPassword(env, body) {
   return json({ ok: true });
 }
 
+// ── Play Store upload request ──────────────────────────────────────────────
+
+function trimStr(v) {
+  return v === null || v === undefined ? '' : String(v).trim();
+}
+
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+/// Ledger-derived wallet balance (mirrors deriveWalletBalanceFromLedger).
+function ledgerBalance(fields) {
+  let balance = 0;
+  for (const entry of fieldArray(fields, 'ledger')) {
+    const e = fieldValueToJs(entry);
+    if (!e || typeof e !== 'object') continue;
+    const type = String(e.transactionType ?? '').toLowerCase();
+    const amount = Number(e.amount ?? 0) || 0;
+    if (type === 'credit' || type === 'refund') balance += amount;
+    else if (type === 'debit') balance -= amount;
+  }
+  return balance;
+}
+
+async function handlePlayStoreRequest(request, env, body) {
+  let uid;
+  try {
+    uid = await verifyFirebaseIdToken(env, request);
+  } catch (_) {
+    return json({ error: 'unauthenticated', message: 'Sign in required.' }, 401);
+  }
+
+  const appName = trimStr(body.appName);
+  const appId = trimStr(body.appId);
+  const packageName = trimStr(body.packageName);
+  const buildId = trimStr(body.buildId);
+  const contactEmail = trimStr(body.contactEmail).toLowerCase();
+  const releaseNotes = trimStr(body.releaseNotes);
+  const hasDeveloperAccount = body.hasDeveloperAccount === true;
+  const downloadUrl = trimStr(body.downloadUrl);
+
+  if (!appId || !packageName || !buildId || !contactEmail) {
+    return json(
+      { error: 'missing_fields', message: 'Missing required field(s): appId, packageName, buildId, contactEmail.' },
+      400,
+    );
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+    return json({ error: 'invalid_email', message: 'Enter a valid contact email.' }, 400);
+  }
+
+  // Server-side balance gate — never trust a client-supplied balance.
+  const token = await getGoogleAccessToken(env);
+  const userFields = await fsGet(token, env, `users/${uid}`);
+  if (!userFields) return json({ error: 'unauthenticated', message: 'Account not found.' }, 401);
+  const balance = ledgerBalance(userFields);
+  if (!(balance > PLAYSTORE_MIN_BALANCE_NAIRA)) {
+    return json(
+      {
+        error: 'insufficient_balance',
+        message: `Your wallet balance (₦${balance.toFixed(2)}) must be over ₦${PLAYSTORE_MIN_BALANCE_NAIRA} to request a Play Store upload. Fund your virtual account and try again.`,
+        balance,
+        requiredBalance: PLAYSTORE_MIN_BALANCE_NAIRA,
+      },
+      403,
+    );
+  }
+
+  const username =
+    fieldString(userFields, 'username') ||
+    fieldString(userFields, 'displayName') ||
+    fieldString(userFields, 'email') ||
+    contactEmail;
+  const accountEmail = fieldString(userFields, 'email') || contactEmail;
+  const phone = fieldString(userFields, 'phone') || '';
+  const requestedAt = new Date().toISOString();
+  const requestId = `${appId}_${Date.now()}`;
+
+  // Record durably, then notify. If the email fails, the record still
+  // exists and a 502 tells the client to retry (idempotent by requestId).
+  try {
+    await fsWrite(token, env, `playstore_requests/${requestId}`, {
+      uid: fv.string(uid),
+      appId: fv.string(appId),
+      appName: fv.string(appName),
+      packageName: fv.string(packageName),
+      buildId: fv.string(buildId),
+      downloadUrl: fv.string(downloadUrl),
+      contactEmail: fv.string(contactEmail),
+      releaseNotes: fv.string(releaseNotes),
+      hasDeveloperAccount: fv.bool(hasDeveloperAccount),
+      balanceAtRequest: fv.int(Math.trunc(balance)),
+      status: fv.string('pending'),
+      requestedAt: fv.timestamp(requestedAt),
+    });
+  } catch (e) {
+    return json({ error: 'record_failed', message: String(e?.message ?? e) }, 500);
+  }
+
+  const detailRows = [
+    ['App name', appName || '—'],
+    ['App ID', appId],
+    ['Package name', packageName],
+    ['Build ID', buildId],
+    ['Version', trimStr(body.version) || '1.0.0'],
+    ['APK download', downloadUrl || '—'],
+    ['Has Google Play developer account', hasDeveloperAccount ? 'Yes' : 'No — publish under Regentspace'],
+    ['Release notes', releaseNotes || '—'],
+    ['Requested at', requestedAt],
+    ['Wallet balance at request', `₦${balance.toFixed(2)}`],
+  ]
+    .map(([k, v]) => `<tr><td style="padding:4px 8px;color:#5A5A64">${escapeHtml(k)}</td><td style="padding:4px 8px;color:#1A1A1E"><strong>${escapeHtml(v)}</strong></td></tr>`)
+    .join('');
+  const accountRows = [
+    ['Name', username],
+    ['Account email', accountEmail],
+    ['Contact email', contactEmail],
+    ['Phone', phone || 'Not added'],
+    ['User ID', uid],
+  ]
+    .map(([k, v]) => `<tr><td style="padding:4px 8px;color:#5A5A64">${escapeHtml(k)}</td><td style="padding:4px 8px;color:#1A1A1E"><strong>${escapeHtml(v)}</strong></td></tr>`)
+    .join('');
+
+  try {
+    await sendResendEmail(env, {
+      to: PLAYSTORE_RECIPIENT,
+      subject: `[RegentSpace] Play Store upload request — ${appName || appId} (${packageName})`,
+      text: [
+        'Play Store upload requested',
+        '============================',
+        '',
+        `App name: ${appName || '—'}`,
+        `App ID: ${appId}`,
+        `Package: ${packageName}`,
+        `Build ID: ${buildId}`,
+        `Version: ${trimStr(body.version) || '1.0.0'}`,
+        `APK download: ${downloadUrl || '—'}`,
+        `Has developer account: ${hasDeveloperAccount ? 'Yes' : 'No — publish under Regentspace'}`,
+        `Release notes: ${releaseNotes || '—'}`,
+        `Requested at: ${requestedAt}`,
+        `Wallet balance at request: ₦${balance.toFixed(2)}`,
+        '',
+        'Account:',
+        `Name: ${username}`,
+        `Account email: ${accountEmail}`,
+        `Contact email: ${contactEmail}`,
+        `Phone: ${phone || 'Not added'}`,
+        `User ID: ${uid}`,
+        '',
+        `Reference: ${requestId} (Firestore playstore_requests/${requestId})`,
+      ].join('\n'),
+      replyTo: contactEmail,
+    });
+  } catch (e) {
+    return json({ error: 'email_failed', message: String(e?.message ?? e), requestId }, 502);
+  }
+
+  return json({ ok: true, requestId, balance });
+}
+
 // ── Router ─────────────────────────────────────────────────────────────────
 
 export default {
@@ -410,6 +706,8 @@ export default {
           return await handleVerify(env, body);
         case '/otp/reset-password':
           return await handleResetPassword(env, body);
+        case '/playstore/request':
+          return await handlePlayStoreRequest(request, env, body);
         default:
           return json({ error: 'not_found' }, 404);
       }

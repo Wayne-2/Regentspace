@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -6,7 +7,8 @@ import 'config/build_config.dart';
 import 'firebase_options.dart';
 import 'service/app_tenant.dart';
 import 'service/monnify_config.dart';
-import 'service/vtpass_config.dart';
+import 'service/monnify_service.dart';
+import 'service/datastation_config.dart';
 import 'service/notification_store.dart';
 import 'service/app_notifications.dart';
 import 'service/push_notification_service.dart';
@@ -60,6 +62,24 @@ void main() async {
   AppTenant.init(appId);
   AppNotifications.setAppName(config.appName);
 
+  // ─── Self-register this generated app (idempotent) ───
+  // Ensures the app document exists with creator attribution so the
+  // RegentSpace main-app dashboard can list it and read its end users.
+  // Best-effort: sign-in may be required by rules; retried at login via
+  // ensureUserDoc. Never blocks app start.
+  if (kDebugMode) print('[Boot] Registering app metadata...');
+  try {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    await AppTenant.current.registerApp(
+      createdBy: uid ?? '',
+      appName: config.appName,
+      packageName: config.packageName,
+    ).timeout(const Duration(seconds: 5));
+    if (kDebugMode) print('[Boot] App registered');
+  } catch (e, st) {
+    if (kDebugMode) print('[Boot] App registration deferred: $e\n$st');
+  }
+
   if (kDebugMode) print('[Boot] Launching app...');
   runApp(MyApp(appName: config.appName));
 
@@ -74,12 +94,17 @@ void main() async {
       if (kDebugMode) print('[Boot] Monnify config load failed: $e');
     }
     try {
-      if (kDebugMode) print('[Boot] Loading VTPass config from Firestore...');
-      await VtpassConfig.loadFromFirestore().timeout(const Duration(seconds: 5));
-      if (kDebugMode) print('[Boot] VTPass config loaded: ${VtpassConfig.isConfigured}');
+      if (kDebugMode) print('[Boot] Loading DataStation config from Firestore...');
+      await DataStationConfig.loadFromFirestore().timeout(const Duration(seconds: 5));
+      if (kDebugMode) print('[Boot] DataStation config loaded: ${DataStationConfig.isConfigured}');
     } catch (e) {
-      if (kDebugMode) print('[Boot] VTPass config load failed: $e');
+      if (kDebugMode) print('[Boot] DataStation config load failed: $e');
     }
+    // Self-heal a truncated Monnify enquiry name (e.g. "INN" → profile
+    // name) without blocking the UI.
+    try {
+      await MonnifyService.instance.ensureDisplayName().timeout(const Duration(seconds: 8));
+    } catch (_) {}
   });
 }
 

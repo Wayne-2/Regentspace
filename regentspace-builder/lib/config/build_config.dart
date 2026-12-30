@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 class BuildConfig {
   final String appId;
   final String appName;
+  final String packageName;
   final String appDescription;
   final Map<String, String> elementTexts;
   final Map<String, Color> elementColors;
@@ -15,6 +16,7 @@ class BuildConfig {
   const BuildConfig({
     required this.appId,
     required this.appName,
+    this.packageName = '',
     required this.appDescription,
     required this.elementTexts,
     required this.elementColors,
@@ -66,6 +68,7 @@ class BuildConfig {
     return BuildConfig(
       appId: app['id'] as String? ?? 'default',
       appName: app['name'] as String? ?? 'App',
+      packageName: app['packageName'] as String? ?? '',
       appDescription: app['description'] as String? ?? '',
       elementTexts: elementTexts,
       elementColors: elementColors,

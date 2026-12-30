@@ -22,8 +22,17 @@ service cloud.firestore {
         allow create: if request.auth != null;
 
         // User profiles for THIS generated app
+        // The owning RegentSpace creator (apps/{appId}.createdBy) can read
+        // ALL end users (dashboard "New Users"); an end user can only
+        // read/write their own doc. NOTE: this project is a SEPARATE
+        // Firebase project (regentspace-builder) — deploy these rules
+        // there (`firebase deploy --only firestore:rules` from
+        // regentspace-builder/ with that project targeted).
         match /users/{uid} {
-          allow read: if request.auth != null && request.auth.uid == uid;
+          allow read: if request.auth != null && (
+            request.auth.uid == uid ||
+            get(/databases/$(database)/documents/apps/$(platformAppId)/apps/$(appId)).data.createdBy == request.auth.uid
+          );
           allow create, update: if request.auth != null && request.auth.uid == uid;
 
           // Monnify virtual accounts per user
@@ -48,17 +57,22 @@ service cloud.firestore {
         }
 
         // Monnify transactions (webhook writes via Admin SDK)
+        // Creator (apps/{appId}.createdBy) can read all — powers the
+        // RegentSpace dashboard "Recent Activity" aggregation.
         match /monnify_transactions/{id} {
-          allow read: if request.auth != null
-            && resource.data.uid == request.auth.uid;
+          allow read: if request.auth != null && (
+            resource.data.uid == request.auth.uid ||
+            get(/databases/$(database)/documents/apps/$(platformAppId)/apps/$(appId)).data.createdBy == request.auth.uid
+          );
           allow write: if false; // webhook only
         }
 
-        // VTPass transactions — user can read their own, app creator can read all
-        match /vtpass_transactions/{id} {
+
+        // DataStation transactions — same creator-read model as above
+        match /datastation_transactions/{id} {
           allow read: if request.auth != null && (
             resource.data.uid == request.auth.uid ||
-            resource.data.createdBy == request.auth.uid
+            get(/databases/$(database)/documents/apps/$(platformAppId)/apps/$(appId)).data.createdBy == request.auth.uid
           );
           allow create: if request.auth != null
             && request.resource.data.uid == request.auth.uid;

@@ -12,6 +12,10 @@ import 'package:path/path.dart' as p;
 ///   GET  /status/{id}   — Check build status
 ///   POST /cancel/{id}   — Cancel a running build
 ///   GET  /download/{id} — Download completed APK
+///
+/// Retention: completed APKs are kept for 4 hours (storage conservation),
+/// then deleted; the build record expires with them. Clients are told
+/// the deadline via `expiresAt` in /status responses.
 
 void main(List<String> args) async {
   final port = int.tryParse(Platform.environment['PORT'] ?? '') ?? 8080;
@@ -36,6 +40,18 @@ void main(List<String> args) async {
   stdout.writeln('[Server] Listening on http://0.0.0.0:$port');
 
   final server = await HttpServer.bind(InternetAddress('0.0.0.0'), port);
+
+  // Periodic retention sweep: delete completed builds older than 4h.
+  Timer.periodic(const Duration(minutes: 5), (_) {
+    final now = DateTime.now();
+    for (final build in builds.values.toList()) {
+      if (build.phase == _Phase.completed && build._isExpired(now)) {
+        stdout.writeln('[Server] Expiring build ${build.id} (>${_retention.inHours}h old)');
+        build._expire();
+        builds.remove(build.id);
+      }
+    }
+  });
 
   await for (final request in server) {
     _setCorsHeaders(request.response);
@@ -118,6 +134,14 @@ Future<void> _handleRequest(
     final build = builds[id];
     if (build == null || build.apkPath == null) {
       _json(request.response, 404, {'error': 'Build not found or APK not ready'});
+      await request.response.close();
+      return;
+    }
+    if (build._isExpired(DateTime.now())) {
+      _json(request.response, 410, {
+        'error': 'APK expired (retained for 4 hours to conserve storage). Please rebuild.',
+        'expiresAt': build.expiresAt.toIso8601String(),
+      });
       await request.response.close();
       return;
     }
@@ -215,6 +239,11 @@ void _loadPersistedBuilds(Directory builderDir, Map<String, _Build> builds) {
     try {
       final record = jsonDecode(recordFile.readAsStringSync()) as Map<String, dynamic>;
       final build = _Build.fromRecord(record, builderDir);
+      if (build.phase == _Phase.completed && build._isExpired(DateTime.now())) {
+        stdout.writeln('[Server] Purging expired build ${build.id} on startup');
+        build._expire();
+        continue;
+      }
       builds[build.id] = build;
       stdout.writeln('[Server] Restored build ${build.id} (${build.phase.name})');
     } catch (e) {
@@ -227,6 +256,9 @@ void _loadPersistedBuilds(Directory builderDir, Map<String, _Build> builds) {
 // ─── Build Model ──────────────────────────────────────────────────
 
 enum _Phase { queued, running, completed, failed, cancelled }
+
+/// How long a completed APK is retained before storage reclamation.
+const Duration _retention = Duration(hours: 4);
 
 class _Build {
   final String id;
@@ -444,6 +476,21 @@ class _Build {
     return output.trim();
   }
 
+  bool _isExpired(DateTime now) => now.difference(createdAt) > _retention;
+
+  DateTime get expiresAt => createdAt.add(_retention);
+
+  void _expire() {
+    try {
+      final apk = apkPath == null ? null : File(apkPath!);
+      if (apk != null && apk.existsSync()) apk.deleteSync();
+    } catch (_) {}
+    try {
+      final dir = Directory(p.join(builderDir.path, 'builds', id));
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    } catch (_) {}
+  }
+
   Map<String, dynamic> toJson() => {
     'buildId': id,
     'appId': appId,
@@ -454,6 +501,7 @@ class _Build {
     if (apkPath != null) 'downloadUrl': '/download/$id',
     if (apkSize != null) 'apkSize': apkSize,
     'createdAt': createdAt.toIso8601String(),
+    if (phase == _Phase.completed) 'expiresAt': expiresAt.toIso8601String(),
   };
 }
 
